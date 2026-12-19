@@ -22,7 +22,7 @@ from solvus._io import (
     validate_bam_and_fasta,
     write_vcf_gz_atomic,
 )
-from solvus.ploidy import infer_cnv_ploidy
+from solvus.ploidy import infer_cnv_ploidy, segment_bins_joint
 
 
 def _parse_region(region: str, contig_lens: dict[str, int]) -> list[tuple[str, int, int]]:
@@ -92,6 +92,56 @@ def _load_vcf_variant_set(vcf_path: str) -> set[tuple[str, int, str, str]]:
     return out
 
 
+def _compute_bin_lrr(depth_bins: list[tuple], mappable_bin: np.ndarray | None = None) -> np.ndarray:
+    """Compute per-bin GC-corrected, total-depth-ratio-normalized LRR (NaN on invalid bins)."""
+    nb = len(depth_bins)
+    out = np.full(nb, np.nan, dtype=np.float64)
+    if nb == 0:
+        return out
+    t_r = np.array([b[4] for b in depth_bins], dtype=np.float64)
+    n_r = np.array([b[5] for b in depth_bins], dtype=np.float64)
+    gc_b = np.array([b[6] for b in depth_bins], dtype=np.float64)
+    ac_b = np.array([b[7] for b in depth_bins], dtype=np.float64)
+
+    valid = (n_r >= 20.0) & (ac_b >= 5000.0) & (t_r >= 0.0)
+    if mappable_bin is not None:
+        valid &= np.asarray(mappable_bin, dtype=bool)
+    if int(valid.sum()) < 3:
+        return out
+
+    sum_t = float(t_r[valid].sum())
+    sum_n = float(n_r[valid].sum())
+    if sum_t <= 0.0 or sum_n <= 0.0:
+        return out
+
+    ratio = (t_r[valid] / sum_t) / (n_r[valid] / sum_n)
+    raw_lrr = np.log2(np.maximum(ratio, 0.02))
+    gc = gc_b[valid] / np.maximum(ac_b[valid], 1.0)
+    corr_lrr = raw_lrr.copy()
+
+    # Robust degree-2 GC trend correction via IRLS (Cauchy weights) when enough bins span GC
+    if int(valid.sum()) >= 25 and float(np.std(gc)) >= 0.015:
+        x = gc - float(np.median(gc))
+        X = np.column_stack([np.ones_like(x), x, x * x])
+        w = np.ones_like(x)
+        coef = np.zeros(3, dtype=np.float64)
+        reg = np.diag([0.0, 1.0, 5.0])
+        for _ in range(6):
+            Xw = X * w[:, None]
+            coef = np.linalg.solve(Xw.T @ X + reg, Xw.T @ raw_lrr)
+            resid = raw_lrr - X @ coef
+            mad = max(0.02, float(np.median(np.abs(resid))) * 1.4826)
+            w = 1.0 / (1.0 + (resid / (2.0 * mad)) ** 2)
+        corr_lrr = raw_lrr - X @ coef
+        # Re-normalize so mean depth ratio equals 1.0 (matches log2((rho*c+2(1-rho))/(rho*psi+2(1-rho))))
+        mean_r = float(np.mean(np.power(2.0, np.clip(corr_lrr, -3.0, 3.0))))
+        if mean_r > 1e-4:
+            corr_lrr -= math.log2(mean_r)
+
+    out[valid] = corr_lrr
+    return out
+
+
 def _gc_correct_lrr(depth_bins: list[tuple], n_segs: int) -> tuple[np.ndarray, np.ndarray]:
     """Compute GC-corrected, total-depth-ratio-normalized segment median LRR and weights."""
     seg_lrr = np.zeros(n_segs, dtype=np.float64)
@@ -100,56 +150,58 @@ def _gc_correct_lrr(depth_bins: list[tuple], n_segs: int) -> tuple[np.ndarray, n
         return seg_lrr, seg_w
 
     seg_ids = np.array([b[0] for b in depth_bins], dtype=np.int32)
-    t_r = np.array([b[4] for b in depth_bins], dtype=np.float64)
-    n_r = np.array([b[5] for b in depth_bins], dtype=np.float64)
-    gc_b = np.array([b[6] for b in depth_bins], dtype=np.float64)
-    ac_b = np.array([b[7] for b in depth_bins], dtype=np.float64)
-
     for b in depth_bins:
         seg_w[b[0]] += max(1.0, float(b[3] - b[2]))
 
-    valid = (n_r >= 20.0) & (ac_b >= 5000.0) & (t_r >= 0.0)
-    if int(valid.sum()) < 3:
-        return seg_lrr, seg_w
-
-    sum_t = float(t_r[valid].sum())
-    sum_n = float(n_r[valid].sum())
-    if sum_t <= 0.0 or sum_n <= 0.0:
-        return seg_lrr, seg_w
-
-    ratio = (t_r[valid] / sum_t) / (n_r[valid] / sum_n)
-    raw_lrr = np.log2(np.maximum(ratio, 0.02))
-    gc = gc_b[valid] / np.maximum(ac_b[valid], 1.0)
-    corr_lrr = raw_lrr.copy()
-
-    # Robust degree-2 GC trend correction via IRLS (Huber/Tukey-like) when enough bins span GC
-    if int(valid.sum()) >= 25 and float(np.std(gc)) >= 0.015:
-        x = gc - float(np.median(gc))
-        X = np.column_stack([np.ones_like(x), x, x * x])
-        w = np.ones_like(x)
-        coef = np.zeros(3, dtype=np.float64)
-        for _ in range(6):
-            Xw = X * w[:, None]
-            # Mild ridge regularization prevents edge blow-up
-            reg = np.diag([0.0, 1.0, 5.0])
-            coef = np.linalg.solve(Xw.T @ X + reg, Xw.T @ raw_lrr)
-            resid = raw_lrr - X @ coef
-            mad = max(0.02, float(np.median(np.abs(resid))) * 1.4826)
-            w = 1.0 / (1.0 + (resid / (2.0 * mad)) ** 2)
-        trend = X @ coef
-        corr_lrr = raw_lrr - trend
-        # Re-normalize so mean depth ratio equals 1.0 (matches log2((rho*c+2(1-rho))/(rho*psi+2(1-rho))))
-        mean_r = float(np.mean(np.power(2.0, np.clip(corr_lrr, -3.0, 3.0))))
-        if mean_r > 1e-4:
-            corr_lrr -= math.log2(mean_r)
-
+    bin_lrr = _compute_bin_lrr(depth_bins)
+    valid = np.isfinite(bin_lrr)
     by_seg: dict[int, list[float]] = defaultdict(list)
-    for sid, val in zip(seg_ids[valid].tolist(), corr_lrr.tolist()):
+    for sid, val in zip(seg_ids[valid].tolist(), bin_lrr[valid].tolist()):
         by_seg[sid].append(val)
     for s in range(n_segs):
         if by_seg.get(s):
             seg_lrr[s] = float(np.median(by_seg[s]))
     return seg_lrr, seg_w
+
+
+def _map_positions_to_intervals(
+    chroms: list[str],
+    positions: np.ndarray,
+    intervals: list[tuple[str, int, int]],
+) -> np.ndarray:
+    """Map (chrom, pos0) queries to half-open [start, end) interval indices (-1 if unmatched)."""
+    out = np.full(positions.size, -1, dtype=np.int32)
+    if positions.size == 0 or not intervals:
+        return out
+    by_ch: dict[str, list[tuple[int, int, int]]] = defaultdict(list)
+    for idx, (ch, s0, e0) in enumerate(intervals):
+        by_ch[ch].append((s0, e0, idx))
+    ch_tables = {
+        ch: (
+            np.array([x[0] for x in rows], dtype=np.int64),
+            np.array([x[1] for x in rows], dtype=np.int64),
+            np.array([x[2] for x in rows], dtype=np.int32),
+        )
+        for ch, rows in by_ch.items()
+    }
+    q_by_ch: dict[str, list[int]] = defaultdict(list)
+    for qi, ch in enumerate(chroms):
+        q_by_ch[ch].append(qi)
+    for ch, qis in q_by_ch.items():
+        tbl = ch_tables.get(ch)
+        if tbl is None:
+            continue
+        starts, ends, orig_idx = tbl
+        qi_arr = np.asarray(qis, dtype=np.int64)
+        qp = positions[qi_arr]
+        loc = np.searchsorted(ends, qp, side="right")
+        ok = loc < ends.size
+        if ok.any():
+            loc_ok = loc[ok]
+            inside = qp[ok] >= starts[loc_ok]
+            if inside.any():
+                out[qi_arr[ok][inside]] = orig_idx[loc_ok[inside]]
+    return out
 
 
 def _scan_somatic_pysam(
@@ -244,7 +296,7 @@ def _scan_somatic_pysam(
                         continue
                     is_a = qb == best_a
                     suf = "alt" if is_a else "ref"
-                    eb = 0 if ed <= 5 else (1 if ed <= 12 else 2)
+                    eb = 0 if ed <= 3 else (1 if ed <= 11 else 2)
                     lc[f"end_{suf}"][eb] += 1
                     lc[f"clip_{suf}"][2] += 1
                     lc[f"bq_{suf}"][0 if bq < 15 else (1 if bq < 25 else 2)] += 1
@@ -441,24 +493,134 @@ def call_somatic(
         het_tdp = het_tdp[ok_h]
         het_talt = het_talt[ok_h]
         het_ndp = het_ndp[ok_h]
+
+    # When regions_bed is not supplied, replace fixed 1 Mb tiling with adaptive joint LRR+BAF PELT segmentation
+    depth_bins = list(scan["depth_bins"])
+    use_adaptive_seg = (
+        regions_bed is None
+        and normal_bam is not None
+        and len(depth_bins) >= 4
+        and int(scan["total_bp"]) >= 1_000_000
+    )
+    if use_adaptive_seg:
+        contig_rank = {c: i for i, (c, _) in enumerate(contigs)}
+        depth_bins.sort(key=lambda b: (contig_rank.get(b[1], len(contig_rank)), int(b[2]), int(b[3])))
+        nb = len(depth_bins)
+        b_ch = [str(b[1]) for b in depth_bins]
+        b_st = np.array([b[2] for b in depth_bins], dtype=np.int64)
+        b_en = np.array([b[3] for b in depth_bins], dtype=np.int64)
+        b_nr = np.array([b[5] for b in depth_bins], dtype=np.float64)
+        b_ac = np.array([b[7] for b in depth_bins], dtype=np.float64)
+        b_sp = np.maximum(b_en - b_st, 1.0)
+        b_ok_a = (b_ac / b_sp) >= 0.85
+        b_rate = b_nr / np.maximum(b_ac, 1.0)
+        mapp_bin = b_ok_a.copy()
+        if int(b_ok_a.sum()) >= 3:
+            med_br = float(np.median(b_rate[b_ok_a]))
+            if med_br > 0.0:
+                mapp_bin &= (b_rate >= 0.50 * med_br) & (b_rate <= 1.80 * med_br)
+        bin_lrr = _compute_bin_lrr(depth_bins, mapp_bin if int(mapp_bin.sum()) >= 3 else None)
+        bin_ivs = [(b_ch[i], int(b_st[i]), int(b_en[i])) for i in range(nb)]
+        het_ch_list = [seg_meta[int(s)][0] for s in het_seg.tolist()]
+        snp_bin = _map_positions_to_intervals(het_ch_list, het_pos, bin_ivs)
+        sb_for_seg = snp_bin
+        if int((snp_bin >= 0).sum()) >= 50:
+            bcnt = np.bincount(snp_bin[snp_bin >= 0], minlength=nb).astype(np.float64)
+            bdens = bcnt / (np.maximum(b_ac, 1.0) / 1e6)
+            pos_bd = bdens[mapp_bin & (bcnt >= 5.0)]
+            if pos_bd.size >= 5:
+                med_bd = float(np.median(pos_bd))
+                good_b_baf = mapp_bin & (bdens <= 2.0 * med_bd)
+                sb_for_seg = np.where((snp_bin >= 0) & good_b_baf[np.maximum(snp_bin, 0)], snp_bin, -1)
+        adapt_segs = segment_bins_joint(
+            b_ch, b_st, bin_lrr, sb_for_seg, het_tdp, het_talt,
+            end=b_en, valid_mask=mapp_bin, min_seg=2, pen_mult=4.0,
+        )
+        # Merge adaptive mappable segments with contiguous unmappable/gap runs so the full region stays covered
+        used_bin = np.zeros(nb, dtype=bool)
+        seg_entries: list[tuple[int, int, str, int, int, np.ndarray, bool]] = []
+        for ch_s, s0_s, e0_s, bidx in adapt_segs:
+            used_bin[bidx] = True
+            seg_entries.append((contig_rank.get(ch_s, len(contig_rank)), s0_s, ch_s, s0_s, e0_s, bidx, True))
+        bi_u = 0
+        while bi_u < nb:
+            if used_bin[bi_u]:
+                bi_u += 1
+                continue
+            bj_u = bi_u + 1
+            while bj_u < nb and (not used_bin[bj_u]) and b_ch[bj_u] == b_ch[bi_u] and int(b_st[bj_u]) == int(b_en[bj_u - 1]):
+                bj_u += 1
+            bidx_u = np.arange(bi_u, bj_u, dtype=np.int64)
+            ch_u = b_ch[bi_u]
+            s0_u, e0_u = int(b_st[bi_u]), int(b_en[bj_u - 1])
+            seg_entries.append((contig_rank.get(ch_u, len(contig_rank)), s0_u, ch_u, s0_u, e0_u, bidx_u, False))
+            bi_u = bj_u
+        seg_entries.sort(key=lambda x: (x[0], x[1]))
+        if seg_entries:
+            seg_meta = [(e[2], e[3], e[4]) for e in seg_entries]
+            n_segs = len(seg_meta)
+            bin_to_seg = np.full(nb, -1, dtype=np.int32)
+            seg_n_bins = np.zeros(n_segs, dtype=np.int32)
+            seg_lrr = np.zeros(n_segs, dtype=np.float64)
+            seg_w = np.zeros(n_segs, dtype=np.float64)
+            seg_valid_run = np.zeros(n_segs, dtype=bool)
+            for new_sid, ent in enumerate(seg_entries):
+                bidx = ent[5]
+                bin_to_seg[bidx] = new_sid
+                seg_n_bins[new_sid] = int(bidx.size)
+                seg_valid_run[new_sid] = ent[6]
+                lv = bin_lrr[bidx]
+                lv = lv[np.isfinite(lv)]
+                if lv.size > 0:
+                    seg_lrr[new_sid] = float(np.median(lv))
+                seg_w[new_sid] = float(ent[4] - ent[3])
+            depth_bins = [
+                (int(bin_to_seg[i]), b[1], b[2], b[3], b[4], b[5], b[6], b[7])
+                for i, b in enumerate(depth_bins)
+            ]
+            new_hseg = np.where(snp_bin >= 0, bin_to_seg[np.maximum(snp_bin, 0)], -1)
+            ok_hs = new_hseg >= 0
+            het_seg = new_hseg[ok_hs].astype(np.int32, copy=False)
+            het_pos = het_pos[ok_hs]
+            het_tdp = het_tdp[ok_hs]
+            het_talt = het_talt[ok_hs]
+            het_ndp = het_ndp[ok_hs]
+            if records:
+                rec_ch = [r["chrom"] for r in records]
+                rec_pos0 = np.array([max(0, r["pos1"] - 1) for r in records], dtype=np.int64)
+                rec_new_sid = _map_positions_to_intervals(rec_ch, rec_pos0, seg_meta)
+                for ri, r in enumerate(records):
+                    ns = int(rec_new_sid[ri])
+                    r["seg_id"] = ns if ns >= 0 else 0
+            # Exclude isolated 1-bin shards sandwiched between assembly gaps from driving purity/ploidy
+            mappable_seg = seg_valid_run.copy()
+            if int((seg_valid_run & (seg_n_bins >= 2)).sum()) >= 2:
+                mappable_seg &= (seg_n_bins >= 2)
+        else:
+            use_adaptive_seg = False
+
     # Self-calibrated normal-mappability mask (excludes reference N-gaps, low-mappability arrays, and paralogous segdups)
     seg_acgt = np.zeros(n_segs, dtype=np.float64)
     seg_span = np.array([max(1.0, float(e0 - s0)) for _, s0, e0 in seg_meta], dtype=np.float64)
     seg_nreads = np.zeros(n_segs, dtype=np.float64)
-    for sid_b, _ch, _s0, _e0, _tr, nr_b, _gc, ac_b in scan["depth_bins"]:
-        seg_acgt[int(sid_b)] += float(ac_b)
-        seg_nreads[int(sid_b)] += float(nr_b)
-    acgt_frac = seg_acgt / seg_span
-    mappable_seg = acgt_frac >= 0.95
-    if normal_bam is not None and int(mappable_seg.sum()) >= 3:
-        n_rate = seg_nreads / np.maximum(seg_acgt, 1.0)
-        med_nr = float(np.median(n_rate[mappable_seg]))
-        if med_nr > 0.0:
-            mappable_seg &= (n_rate >= 0.50 * med_nr) & (n_rate <= 1.80 * med_nr)
+    for sid_b, _ch, _s0, _e0, _tr, nr_b, _gc, ac_b in depth_bins:
+        if 0 <= int(sid_b) < n_segs:
+            seg_acgt[int(sid_b)] += float(ac_b)
+            seg_nreads[int(sid_b)] += float(nr_b)
+    if not use_adaptive_seg:
+        acgt_frac = seg_acgt / seg_span
+        mappable_seg = acgt_frac >= 0.95
+        if normal_bam is not None and int(mappable_seg.sum()) >= 3:
+            n_rate = seg_nreads / np.maximum(seg_acgt, 1.0)
+            med_nr = float(np.median(n_rate[mappable_seg]))
+            if med_nr > 0.0:
+                mappable_seg &= (n_rate >= 0.50 * med_nr) & (n_rate <= 1.80 * med_nr)
+    good_baf = mappable_seg.copy()
     if het_seg.size >= 100 and n_segs >= 5:
         seg_scnt = np.bincount(het_seg, minlength=n_segs).astype(np.float64)
         dens = seg_scnt / (np.maximum(seg_acgt, 1.0) / 1e6)
-        pos_dens = dens[(seg_scnt >= 30) & mappable_seg]
+        long_mapp = mappable_seg & (seg_scnt >= 30) & (seg_span >= 500_000.0)
+        pos_dens = dens[long_mapp] if int(long_mapp.sum()) >= 3 else dens[(seg_scnt >= 30) & mappable_seg]
         if pos_dens.size >= 3:
             med_d = float(np.median(pos_dens))
             good_baf = mappable_seg & (seg_scnt >= 30) & (dens >= 0.35 * med_d) & (dens <= 1.80 * med_d)
@@ -469,9 +631,13 @@ def call_somatic(
         het_pos = het_pos[keep_h]
         het_tdp = het_tdp[keep_h]
         het_talt = het_talt[keep_h]
-    seg_lrr, seg_w = _gc_correct_lrr(scan["depth_bins"], n_segs)
+    if not use_adaptive_seg:
+        seg_lrr, seg_w = _gc_correct_lrr(depth_bins, n_segs)
     if int(mappable_seg.sum()) >= 3:
         # Zero out LRR weight on unmappable/gap segments so only uniquely mappable sequence drives purity/ploidy
+        seg_lrr = np.where(mappable_seg, seg_lrr, 0.0)
+        seg_w = np.where(mappable_seg, seg_w, 0.0)
+    elif use_adaptive_seg:
         seg_lrr = np.where(mappable_seg, seg_lrr, 0.0)
         seg_w = np.where(mappable_seg, seg_w, 0.0)
 
@@ -495,13 +661,25 @@ def call_somatic(
     cnv_converged = True
     cnv_cap_hit = False
 
-    run_cnv = (normal_bam is not None) and (n_segs >= 3) and (int(het_seg.size) >= 50) and (int(scan["total_bp"]) >= 1_000_000)
+    run_cnv = (normal_bam is not None) and (int(mappable_seg.sum()) >= 3 or (not use_adaptive_seg and n_segs >= 3)) and (int(het_seg.size) >= 50) and (int(scan["total_bp"]) >= 1_000_000)
     if run_cnv:
         if len({ch for ch, _, _ in seg_meta}) < 2:
             warnings.append("CNV/ploidy inferred on a single chromosome; multi-chromosome input is recommended for a genome-wide ploidy baseline.")
-        snv_seg_a = np.array([records[i]["seg_id"] for i in pass_snv_indices], dtype=np.int32)
-        snv_dp_a = np.array([records[i]["dp"] for i in pass_snv_indices], dtype=np.int32)
-        snv_alt_a = np.array([records[i]["t_alt"] for i in pass_snv_indices], dtype=np.int32)
+        # Restrict SNV multiplicity evidence to high-confidence (post >= 0.85), VAF-unbiased,
+        # diploid-normal-verified segments (good_baf) with zero normal alt support and nominal depth,
+        # so normal-hemizygous deletions (n_het = 0) and borderline/dropout outliers do not bias ploidy.
+        med_tdp = float(np.median(het_tdp)) if het_tdp.size >= 20 else 0.0
+        gb_snv_idx = [i for i in pass_snv_indices if 0 <= records[i]["seg_id"] < n_segs and good_baf[records[i]["seg_id"]]]
+        clean_snv_idx = [
+            i for i in gb_snv_idx
+            if records[i]["post"] >= 0.85
+            and records[i]["nad"] == 0
+            and (med_tdp <= 0.0 or max(10.0, 0.4 * med_tdp) <= records[i]["dp"] <= 2.5 * med_tdp)
+        ]
+        fit_snv_indices = clean_snv_idx if len(clean_snv_idx) >= 20 else gb_snv_idx
+        snv_seg_a = np.array([records[i]["seg_id"] for i in fit_snv_indices], dtype=np.int32)
+        snv_dp_a = np.array([records[i]["dp"] for i in fit_snv_indices], dtype=np.int32)
+        snv_alt_a = np.array([records[i]["t_alt"] for i in fit_snv_indices], dtype=np.int32)
         snp_ps_a = None
         snp_ph_a = None
         if phased_map:
@@ -538,17 +716,24 @@ def call_somatic(
         seg_ccf = np.asarray(cnv["seg_ccf"], dtype=np.float64)
         cnv_converged = bool(cnv.get("diagnostics", {}).get("converged", True))
         cnv_cap_hit = bool(cnv.get("diagnostics", {}).get("cap_hit", False))
-        for idx_k, rec_i in enumerate(pass_snv_indices):
+        fitted_set: set[int] = set()
+        for idx_k, rec_i in enumerate(fit_snv_indices):
             if idx_k < len(cnv["snv_ccf"]):
-                records[rec_i]["ccf"] = float(cnv["snv_ccf"][idx_k])
+                ccf_v = float(cnv["snv_ccf"][idx_k])
+                records[rec_i]["ccf"] = ccf_v
                 records[rec_i]["mult"] = int(cnv["snv_mult"][idx_k])
+                if ccf_v > 0.0:
+                    fitted_set.add(rec_i)
         if purity > 0.0:
-            # Estimate CCF for PASS indels from their segment's copy number
-            for r in records:
-                if r["filter"] == "PASS" and r["is_indel"]:
+            # Estimate CCF for PASS indels and any PASS SNV excluded from the ploidy-fit subset
+            for ri, r in enumerate(records):
+                if r["filter"] == "PASS" and (r["is_indel"] or ri not in fitted_set):
                     sid = r["seg_id"]
                     denom = purity * float(tot_cn[sid]) + 2.0 * (1.0 - purity)
-                    r["ccf"] = min(1.0, max(0.0, r["vaf"] * denom / max(purity, 1e-4)))
+                    ccf_raw = r["vaf"] * denom / max(purity, 1e-4)
+                    mult = max(1, min(int(n_maj[sid]), int(round(ccf_raw)))) if not r["is_indel"] else 1
+                    r["mult"] = mult
+                    r["ccf"] = min(1.0, max(0.0, ccf_raw / float(mult)))
 
     # 6. Write outputs atomically
     out_p.mkdir(parents=True, exist_ok=True)
@@ -585,13 +770,20 @@ def call_somatic(
         "bg_fwd": round(float(ch_info.get("bg_fwd", 0.5)), 4),
         "pi_som": float(f"{float(ch_info.get('pi_som', 1.5e-6)):.3e}"),
         "pi_som_indel": float(f"{float(ch_info.get('pi_som_indel', 1.5e-6)):.3e}"),
+        "pi_art_orient": float(f"{float(ch_info.get('pi_art_orient', 1e-7)):.3e}"),
+        "pi_art_strand": float(f"{float(ch_info.get('pi_art_strand', 1e-7)):.3e}"),
+        "pi_art_end": float(f"{float(ch_info.get('pi_art_end', 1e-7)):.3e}"),
+        "pi_art_shared": float(f"{float(ch_info.get('pi_art_shared', 5e-7)):.3e}"),
         "vaf_alpha": round(float(ch_info.get("vaf_alpha", 0.7)), 4),
         "vaf_beta": round(float(ch_info.get("vaf_beta", 1.4)), 4),
+        "end_err_mult": [round(float(x), 3) for x in ch_info.get("end_err_mult", [1.0, 1.0, 1.0])],
+        "bq_err_mult": [round(float(x), 3) for x in ch_info.get("bq_err_mult", [1.0, 1.0, 1.0])],
+        "eps_q20": float(f"{float(ch_info.get('eps_q20', 0.004)):.3e}"),
         "callable_bp": int(scan.get("callable_bp", 0)),
         "em_channel_weights": {nm: round(float(em_pi[i]), 5) for i, nm in enumerate(ch_names) if i < len(em_pi)},
     }
     summary: dict[str, Any] = {
-        "version": "0.1.0",
+        "version": "0.2.0",
         "purity": round(purity, 5),
         "dna_fraction": round(dna_frac, 5),
         "ploidy": round(ploidy, 5),
@@ -610,7 +802,7 @@ def call_somatic(
         "diagnostics": {
             "converged": bool(scan.get("converged", True) and cnv_converged),
             "n_iter": int(scan.get("n_iter", 1)),
-            "max_iter": 20,
+            "max_iter": 121,
             "cap_hit": bool((not scan.get("converged", True)) or cnv_cap_hit),
             "nan_count": 0,
             "inf_count": 0,

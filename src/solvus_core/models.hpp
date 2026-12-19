@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "solvus_core/math_utils.hpp"
@@ -340,6 +341,13 @@ struct ChannelModel {
     std::array<double, 4> eps_ins_n{};
     std::array<double, 4> eps_del_n{};
 
+    // Empirical high-Q (q_eff >= 30) error-rate multipliers:
+    // end_err_mult: ed <= 3, 4..11, >= 12 (interior anchored at 1.0)
+    // bq_err_mult:  q_eff 30..34, 35..39, >= 40 (relative to interior q_eff >= 30 mean)
+    std::array<double, 3> end_err_mult{1.0, 1.0, 1.0};
+    std::array<double, 3> bq_err_mult{1.0, 1.0, 1.0};
+    double eps_q20 = 0.004;
+
     double bg_f1r2 = 0.5;
     double bg_fwd = 0.5;
     double eps_ss = 0.002;
@@ -366,7 +374,11 @@ struct ChannelModel {
     double pi_germ_het = 7e-4;
     double pi_germ_hom = 3e-4;
     double pi_art_base = 1e-7;
+    double pi_art_orient = 1e-7;
+    double pi_art_strand = 1e-7;
+    double pi_art_end = 1e-7;
     double pi_art_shared = 5e-7;
+    double pi_art_shared_indel = 5e-7;
 
     ChannelModel() {
         eps_f1r2.fill(5e-4);
@@ -405,6 +417,12 @@ struct LocusCounts {
     int32_t n_q3_f1r2 = 0;
     int32_t k_q3_f2r1 = 0;
     int32_t n_q3_f2r1 = 0;
+    // Optional 3x3 (bq_tier * 3 + end_bin) decomposition of q_eff >= 30 single-strand counts
+    // bq_tier: 0=30..34, 1=35..39, 2=>=40; end_bin: 0=0..3, 1=4..11, 2=>=12
+    std::array<int32_t, 9> k_q3_f1_g{};
+    std::array<int32_t, 9> n_q3_f1_g{};
+    std::array<int32_t, 9> k_q3_f2_g{};
+    std::array<int32_t, 9> n_q3_f2_g{};
 
     // Summary counts (SS only)
     int32_t t_ss_ref = 0;
@@ -454,10 +472,14 @@ struct LocusScore {
     double ll_germ = kNegInf;
     double ll_art = kNegInf;
     double vaf_hat = 0.0;
+    float post_orient = 0.0f;
+    float post_strand = 0.0f;
+    float post_end = 0.0f;
+    float post_shared = 0.0f;
     FilterCode filter = FilterCode::LOW_EV;
 };
 
-inline LocusScore score_somatic_locus(const LocusCounts& c, const ChannelModel& ch) {
+inline LocusScore score_somatic_locus(const LocusCounts& c, const ChannelModel& ch, double* out_vaf_post = nullptr) {
     LocusScore out;
     int32_t t_alt_tot = c.t_ss_alt + c.t_k_dup;
     int32_t t_ref_tot = c.t_ss_ref + (c.t_n_dup - c.t_k_dup);
@@ -482,32 +504,101 @@ inline LocusScore score_somatic_locus(const LocusCounts& c, const ChannelModel& 
         kap_n = std::max(15.0, kap);
     } else {
         double rm = std::max(1.0, ch.rep_snv_mult[rb]);
-        e_f1 = std::clamp(ch.eps_f1r2[si] * rm, 7e-5, 0.25);
-        e_f2 = std::clamp(ch.eps_f2r1[si] * rm, 7e-5, 0.25);
+        e_f1 = std::clamp(ch.eps_f1r2[si] * rm, 2.0e-5, 0.25);
+        e_f2 = std::clamp(ch.eps_f2r1[si] * rm, 2.0e-5, 0.25);
         kap = (rb == 0) ? ch.kappa_sub[si] : std::min(ch.kappa_sub[si], ch.rep_snv_kappa[rb]);
         e_n = std::clamp(ch.eps_n[si] * std::sqrt(rm), 1e-4, 0.25);
         kap_n = std::min(ch.kappa_n[si], (rb == 0) ? ch.kappa_n[si] : std::max(40.0, ch.rep_snv_kappa[rb]));
     }
 
     // Effective error rates for lower-quality bins (q_eff = min(bq, mq))
-    const double e_q[3] = {0.42, 0.04, std::max(0.004, 0.5 * (e_f1 + e_f2))};
+    const double eq2_base = c.is_indel ? 0.004 : std::clamp(ch.eps_q20, 2e-4, 0.05);
+    const double e_q[3] = {0.42, 0.04, std::max(eq2_base, 0.5 * (e_f1 + e_f2))};
     const double k_q_kap[3] = {20.0, 100.0, std::min(kap, 400.0)};
     const double kap_som = 500.0;
+
+    // For SNVs, share a single locus-level site-error draw (Gamma-Poisson / Beta-Binomial, concentration kap)
+    // across q_eff >= 20 reads (F1R2, F2R1, bq_tier, end_bin) using ordered read-vector log-likelihoods
+    // (dropping binomial coefficients consistently in both H_0 and H_1). This prevents locus-specific error
+    // hotspots that split across F1R2/F2R1 or Q-tiers from receiving spurious independent-bin overdispersion bonuses.
+    const int32_t n_hi = c.n_q3_f1r2 + c.n_q3_f2r1 + c.n_q[2];
+    const int32_t k_hi = c.k_q3_f1r2 + c.k_q3_f2r1 + c.k_q[2];
+    const double lc_hi_sub = c.is_indel ? 0.0
+        : (log_binom_coeff(c.n_q[2], c.k_q[2])
+         + log_binom_coeff(c.n_q3_f1r2, c.k_q3_f1r2)
+         + log_binom_coeff(c.n_q3_f2r1, c.k_q3_f2r1));
+    double e_f1_bar = e_f1;
+    double e_f2_bar = e_f2;
+    double snv_hi_ll_null = 0.0;
+    if (!c.is_indel && n_hi > 0) {
+        const double e_base = std::clamp(0.5 * (e_f1 + e_f2), 2.0e-5, 0.25);
+        double M = 0.0;
+        double sum_lm = 0.0;
+        auto accum_orient = [&](int32_t k_tot, int32_t n_tot,
+                                const std::array<int32_t, 9>& kg,
+                                const std::array<int32_t, 9>& ng,
+                                double e0) -> double {
+            if (n_tot <= 0) return e0;
+            int32_t gn = 0;
+            for (int i = 0; i < 9; ++i) gn += ng[i];
+            double m_o = 0.0;
+            if (gn == n_tot) {
+                for (int qb = 0; qb < 3; ++qb) {
+                    double bm = std::max(1e-3, ch.bq_err_mult[qb]);
+                    for (int eb = 0; eb < 3; ++eb) {
+                        int idx = qb * 3 + eb;
+                        if (ng[idx] <= 0) continue;
+                        double em = std::max(1e-3, ch.end_err_mult[eb]);
+                        double eff_e = std::clamp(e0 * bm * em, 1.5e-5, 0.50);
+                        double mc = eff_e / e_base;
+                        m_o += static_cast<double>(ng[idx]) * mc;
+                        if (kg[idx] > 0) sum_lm += static_cast<double>(kg[idx]) * std::log(mc);
+                    }
+                }
+            } else {
+                double eff_e = std::clamp(e0, 1.5e-5, 0.50);
+                double mc = eff_e / e_base;
+                m_o = static_cast<double>(n_tot) * mc;
+                if (k_tot > 0) sum_lm += static_cast<double>(k_tot) * std::log(mc);
+            }
+            M += m_o;
+            return std::clamp(e_base * (m_o / static_cast<double>(n_tot)), 1.5e-5, 0.25);
+        };
+        e_f1_bar = accum_orient(c.k_q3_f1r2, c.n_q3_f1r2, c.k_q3_f1_g, c.n_q3_f1_g, e_f1);
+        e_f2_bar = accum_orient(c.k_q3_f2r1, c.n_q3_f2r1, c.k_q3_f2_g, c.n_q3_f2_g, e_f2);
+        if (c.n_q[2] > 0) {
+            double eff_e2 = std::clamp(e_q[2], 1.5e-5, 0.50);
+            double mc2 = eff_e2 / e_base;
+            M += static_cast<double>(c.n_q[2]) * mc2;
+            if (c.k_q[2] > 0) sum_lm += static_cast<double>(c.k_q[2]) * std::log(mc2);
+        }
+        double a0 = kap * e_base;
+        double dn = static_cast<double>(n_hi);
+        snv_hi_ll_null = log_betabinom(k_hi, n_hi, a0, kap * (1.0 - e_base))
+                       - log_binom_coeff(n_hi, k_hi)
+                       + sum_lm
+                       - (a0 + static_cast<double>(k_hi)) * (std::log(kap + M) - std::log(kap + dn));
+    }
 
     // 1. Reference/null tumor allele likelihood
     auto ss_ll_null = [&]() -> double {
         double s = 0.0;
-        for (int b = 0; b < 3; ++b) {
+        const int b_lim = c.is_indel ? 3 : 2;
+        for (int b = 0; b < b_lim; ++b) {
             if (c.n_q[b] > 0) {
                 s += log_betabinom(c.k_q[b], c.n_q[b], k_q_kap[b] * e_q[b], k_q_kap[b] * (1.0 - e_q[b]));
             }
         }
-        if (c.n_q3_f1r2 > 0) s += log_betabinom(c.k_q3_f1r2, c.n_q3_f1r2, kap * e_f1, kap * (1.0 - e_f1));
-        if (c.n_q3_f2r1 > 0) s += log_betabinom(c.k_q3_f2r1, c.n_q3_f2r1, kap * e_f2, kap * (1.0 - e_f2));
+        if (c.is_indel) {
+            if (c.n_q3_f1r2 > 0) s += log_betabinom(c.k_q3_f1r2, c.n_q3_f1r2, kap * e_f1, kap * (1.0 - e_f1));
+            if (c.n_q3_f2r1 > 0) s += log_betabinom(c.k_q3_f2r1, c.n_q3_f2r1, kap * e_f2, kap * (1.0 - e_f2));
+        } else {
+            s += snv_hi_ll_null;
+        }
         return s;
     };
     auto ss_ll_at_f = [&](double f) -> double {
-        double s = 0.0;
+        double s = -lc_hi_sub;
         for (int b = 0; b < 3; ++b) {
             if (c.n_q[b] > 0) {
                 double p = f * (1.0 - e_q[b]) + (1.0 - f) * e_q[b];
@@ -515,11 +606,11 @@ inline LocusScore score_somatic_locus(const LocusCounts& c, const ChannelModel& 
             }
         }
         if (c.n_q3_f1r2 > 0) {
-            double p = f * (1.0 - e_f1) + (1.0 - f) * e_f1;
+            double p = f * (1.0 - e_f1_bar) + (1.0 - f) * e_f1_bar;
             s += log_betabinom(c.k_q3_f1r2, c.n_q3_f1r2, kap_som * p, kap_som * (1.0 - p));
         }
         if (c.n_q3_f2r1 > 0) {
-            double p = f * (1.0 - e_f2) + (1.0 - f) * e_f2;
+            double p = f * (1.0 - e_f2_bar) + (1.0 - f) * e_f2_bar;
             s += log_betabinom(c.k_q3_f2r1, c.n_q3_f2r1, kap_som * p, kap_som * (1.0 - p));
         }
         return s;
@@ -583,9 +674,9 @@ inline LocusScore score_somatic_locus(const LocusCounts& c, const ChannelModel& 
     // 3-bin Dirichlet-Multinomial covariates (bin 0 = severe, 1 = moderate, 2 = clean)
     double cov_end_shared = log_dirmult3(
         c.end_alt[0], c.end_alt[1], c.end_alt[2],
-        0.5 + c.end_ref[0], 0.5 + c.end_ref[1], 2.0 + c.end_ref[2]);
+        0.25 + c.end_ref[0], 0.45 + c.end_ref[1], 3.3 + c.end_ref[2]);
     double cov_end_art = log_dirmult3(
-        c.end_alt[0], c.end_alt[1], c.end_alt[2], 6.0, 5.0, 0.4);
+        c.end_alt[0], c.end_alt[1], c.end_alt[2], 6.5, 3.5, 0.25);
 
     double cov_clip_shared = log_dirmult3(
         c.clip_alt[0], c.clip_alt[1], c.clip_alt[2],
@@ -642,7 +733,9 @@ inline LocusScore score_somatic_locus(const LocusCounts& c, const ChannelModel& 
         buf_art_all[i] = lw_art[i] + l_ss + l_dp + n_ll_null;
         buf_art_ss[i] = lw_art[i] + l_ss + dup_ll_null + n_ll_null;
         if (c.has_normal && c.n_dp > 0) {
-            double l_n_sh = log_betabinom(n_alt_shared, c.n_dp, 0.05 + 40.0 * f, 0.05 + 40.0 * (1.0 - f));
+            double l_n_sh = c.is_indel
+                ? log_betabinom(n_alt_shared, c.n_dp, 0.05 + 40.0 * f, 0.05 + 40.0 * (1.0 - f))
+                : log_binom_pmf(n_alt_shared, c.n_dp, clamp_prob(f * (1.0 - e_n) + (1.0 - f) * e_n, 1e-6));
             buf_art_sh[i] = lw_art[i] + l_ss + l_dp + l_n_sh;
         } else {
             buf_art_sh[i] = kNegInf;
@@ -653,6 +746,11 @@ inline LocusScore score_somatic_locus(const LocusCounts& c, const ChannelModel& 
 
     double ll_y_null = ss_ll_null() + dup_ll_null + n_ll_null;
     double ll_y_som = logsumexp_arr(buf_som.data(), kVafGrid);
+    if (out_vaf_post) {
+        for (int i = 0; i < kVafGrid; ++i) {
+            out_vaf_post[i] = std::isfinite(ll_y_som) ? std::exp(std::clamp(buf_som[i] - ll_y_som, -700.0, 0.0)) : 0.0;
+        }
+    }
     double ll_y_art_all = logsumexp_arr(buf_art_all.data(), kVafGrid);
     double ll_y_art_ss = logsumexp_arr(buf_art_ss.data(), kVafGrid);
     double ll_y_art_sh = logsumexp_arr(buf_art_sh.data(), kVafGrid);
@@ -688,10 +786,13 @@ inline LocusScore score_somatic_locus(const LocusCounts& c, const ChannelModel& 
     double lp_ghet = std::log(std::max(1e-12, ch.pi_germ_het));
     double lp_ghom = std::log(std::max(1e-12, ch.pi_germ_hom));
     double lp_art = std::log(std::max(1e-12, ch.pi_art_base));
-    double lp_of1 = c.is_indel ? lp_art : ch.log_prior_orient_f1r2[si];
-    double lp_of2 = c.is_indel ? lp_art : ch.log_prior_orient_f2r1[si];
-    double lp_sh = std::log(std::max(1e-12, ch.pi_art_shared));
-    double lp_ssd = std::log(std::max(1e-12, ch.pi_som * 0.5));
+    double lp_or = std::log(std::max(1e-12, ch.pi_art_orient));
+    double lp_str = std::log(std::max(1e-12, c.is_indel ? ch.pi_art_base : ch.pi_art_strand));
+    double lp_end = std::log(std::max(1e-12, c.is_indel ? ch.pi_art_base : ch.pi_art_end));
+    double lp_of1 = c.is_indel ? lp_art : std::max(ch.log_prior_orient_f1r2[si], lp_or);
+    double lp_of2 = c.is_indel ? lp_art : std::max(ch.log_prior_orient_f2r1[si], lp_or);
+    double lp_sh = std::log(std::max(1e-12, c.is_indel ? ch.pi_art_shared_indel : ch.pi_art_shared));
+    double lp_ssd = std::log(std::max(1e-12, pi_s * 0.5));
 
     // When sample shows strong orientation damage on this substitution, boost single-strand damage prior too
     const double unnorm[16] = {
@@ -701,9 +802,9 @@ inline LocusScore score_somatic_locus(const LocusCounts& c, const ChannelModel& 
         lp_ghom + ll_ghom,
         lp_of1 + ll_art_of1,
         lp_of2 + ll_art_of2,
-        lp_art + ll_art_sf,
-        lp_art + ll_art_sr,
-        lp_art + ll_art_end,
+        lp_str + ll_art_sf,
+        lp_str + ll_art_sr,
+        lp_end + ll_art_end,
         lp_art + ll_art_clip,
         lp_art + ll_art_bq,
         lp_art + ll_art_mq,
@@ -767,6 +868,12 @@ inline LocusScore score_somatic_locus(const LocusCounts& c, const ChannelModel& 
     out.ll_art = max_art;
     out.log_bf = std::isfinite(ll_som - ll_non_som) ? std::clamp(ll_som - ll_non_som, -1e6, 1e6) : -1e6;
     out.post = post;
+    if (std::isfinite(logZ)) {
+        out.post_orient = static_cast<float>(std::exp(std::clamp(logsumexp2(unnorm[4], unnorm[5]) - logZ, -700.0, 0.0)));
+        out.post_strand = static_cast<float>(std::exp(std::clamp(logsumexp2(unnorm[6], unnorm[7]) - logZ, -700.0, 0.0)));
+        out.post_end = static_cast<float>(std::exp(std::clamp(unnorm[8] - logZ, -700.0, 0.0)));
+        out.post_shared = static_cast<float>(std::exp(std::clamp(unnorm[14] - logZ, -700.0, 0.0)));
+    }
     out.filter = (post >= 0.5) ? FilterCode::PASS : codes[best_i];
     return out;
 }

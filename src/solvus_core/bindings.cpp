@@ -60,6 +60,10 @@ solvus::LocusCounts counts_from_dict(const py::dict& d) {
     c.n_q3_f1r2 = get_i32(d, "n_q3_f1r2", 0);
     c.k_q3_f2r1 = get_i32(d, "k_q3_f2r1", 0);
     c.n_q3_f2r1 = get_i32(d, "n_q3_f2r1", 0);
+    get_arr_i32(d, "k_q3_f1_g", c.k_q3_f1_g);
+    get_arr_i32(d, "n_q3_f1_g", c.n_q3_f1_g);
+    get_arr_i32(d, "k_q3_f2_g", c.k_q3_f2_g);
+    get_arr_i32(d, "n_q3_f2_g", c.n_q3_f2_g);
     c.t_ss_ref = get_i32(d, "t_ss_ref", 0);
     c.t_ss_alt = get_i32(d, "t_ss_alt", 0);
     c.t_other_alt = get_i32(d, "t_other_alt", 0);
@@ -108,6 +112,9 @@ solvus::ChannelModel channel_from_dict(const py::dict& d) {
     get_arr_f64(d, "kappa_del", ch.kappa_del);
     get_arr_f64(d, "eps_ins_n", ch.eps_ins_n);
     get_arr_f64(d, "eps_del_n", ch.eps_del_n);
+    get_arr_f64(d, "end_err_mult", ch.end_err_mult);
+    get_arr_f64(d, "bq_err_mult", ch.bq_err_mult);
+    ch.eps_q20 = get_f64(d, "eps_q20", ch.eps_q20);
     ch.bg_f1r2 = get_f64(d, "bg_f1r2", ch.bg_f1r2);
     ch.bg_fwd = get_f64(d, "bg_fwd", ch.bg_fwd);
     ch.eps_ss = get_f64(d, "eps_ss", ch.eps_ss);
@@ -122,7 +129,11 @@ solvus::ChannelModel channel_from_dict(const py::dict& d) {
     ch.pi_germ_het = get_f64(d, "pi_germ_het", ch.pi_germ_het);
     ch.pi_germ_hom = get_f64(d, "pi_germ_hom", ch.pi_germ_hom);
     ch.pi_art_base = get_f64(d, "pi_art_base", ch.pi_art_base);
+    ch.pi_art_orient = get_f64(d, "pi_art_orient", ch.pi_art_base);
+    ch.pi_art_strand = get_f64(d, "pi_art_strand", ch.pi_art_base);
+    ch.pi_art_end = get_f64(d, "pi_art_end", ch.pi_art_base);
     ch.pi_art_shared = get_f64(d, "pi_art_shared", ch.pi_art_shared);
+    ch.pi_art_shared_indel = get_f64(d, "pi_art_shared_indel", ch.pi_art_shared);
     return ch;
 }
 
@@ -140,12 +151,19 @@ py::dict channel_to_dict(const solvus::ChannelModel& ch) {
     d["tin_fraction"] = ch.tin_fraction;
     d["pi_som"] = ch.pi_som;
     d["pi_som_indel"] = ch.pi_som_indel;
+    d["pi_art_orient"] = ch.pi_art_orient;
+    d["pi_art_strand"] = ch.pi_art_strand;
+    d["pi_art_end"] = ch.pi_art_end;
+    d["pi_art_shared"] = ch.pi_art_shared;
     d["vaf_alpha"] = ch.vaf_alpha;
     d["vaf_beta"] = ch.vaf_beta;
     d["has_umi"] = ch.has_umi;
     d["duplex_detected"] = ch.duplex_detected;
     d["cal_dup_pairs"] = ch.cal_dup_pairs;
     d["cal_ss_mols"] = ch.cal_ss_mols;
+    d["end_err_mult"] = std::vector<double>(ch.end_err_mult.begin(), ch.end_err_mult.end());
+    d["bq_err_mult"] = std::vector<double>(ch.bq_err_mult.begin(), ch.bq_err_mult.end());
+    d["eps_q20"] = ch.eps_q20;
     d["em_pi"] = std::vector<double>(ch.em_pi.begin(), ch.em_pi.end());
     return d;
 }

@@ -31,6 +31,165 @@ inline const PhredTable& phred_table() noexcept {
     return tbl;
 }
 
+constexpr int kMaxIndelLen = 250;
+constexpr int kMinClipLen = 15;
+constexpr int kMinClipIndelLen = 15;
+constexpr int kClipSeedLen = 16;
+
+inline int realign_band_half(int idiff) noexcept {
+    if (idiff <= 20) return std::clamp(idiff + 6, 10, 64);
+    return std::clamp(idiff + 8, 12, kMaxIndelLen + 10);
+}
+
+struct ClipIndelHit {
+    bool valid = false;
+    bool is_del = true;
+    int len = 0;
+    int matches = 0;
+    int checked = 0;
+};
+
+// Resolve a trailing (right) soft-clip immediately after reference anchor `anc`
+// against `ref` (where `rpos_after = (anc + 1) - slice_start0`).
+// Requires an exact breakpoint-adjacent seed match (up to 16 bp, >= 15 bp),
+// >= 90% identity over the full overlapping flank, and a strictly unique hit
+// across all deletion/insertion offsets in [1, kMaxIndelLen].
+inline ClipIndelHit resolve_right_clip_indel(
+    const char* clip,
+    int slen,
+    const std::string& ref,
+    int64_t rpos_after
+) noexcept {
+    const int64_t rlen = static_cast<int64_t>(ref.size());
+    if (slen < kMinClipLen || rpos_after < 0 || rpos_after >= rlen) return {};
+    int n_hits = 0;
+    ClipIndelHit best{};
+
+    // Deletion: clip[0..chk) aligns to ref[rpos_after + dlen .. )
+    for (int dlen = 1; dlen <= kMaxIndelLen; ++dlen) {
+        const int64_t p = rpos_after + dlen;
+        if (p + kMinClipLen > rlen) break;
+        const int chk = static_cast<int>(std::min<int64_t>(slen, rlen - p));
+        const int seed = std::min(chk, kClipSeedLen);
+        bool seed_ok = true;
+        for (int i = 0; i < seed; ++i) {
+            const char cb = clip[i];
+            const char rb = ref[static_cast<size_t>(p + i)];
+            if (cb == 'N' || rb == 'N' || cb != rb) { seed_ok = false; break; }
+        }
+        if (!seed_ok) continue;
+        int m = seed;
+        for (int i = seed; i < chk; ++i) {
+            const char cb = clip[i];
+            if (cb != 'N' && cb == ref[static_cast<size_t>(p + i)]) ++m;
+        }
+        if (m * 10 >= chk * 9) {
+            ++n_hits;
+            if (n_hits > 1) return {};
+            best = {true, true, dlen, m, chk};
+        }
+    }
+
+    // Spanning insertion: clip[ilen..slen) aligns to ref[rpos_after .. )
+    const int64_t avail = rlen - rpos_after;
+    if (avail >= kClipSeedLen && slen >= 1 + kClipSeedLen) {
+        const int max_ilen = std::min(kMaxIndelLen, slen - kClipSeedLen);
+        for (int ilen = 1; ilen <= max_ilen; ++ilen) {
+            const int chk = static_cast<int>(std::min<int64_t>(slen - ilen, avail));
+            if (chk < kClipSeedLen) break;
+            bool seed_ok = true;
+            for (int i = 0; i < kClipSeedLen; ++i) {
+                const char cb = clip[ilen + i];
+                const char rb = ref[static_cast<size_t>(rpos_after + i)];
+                if (cb == 'N' || rb == 'N' || cb != rb) { seed_ok = false; break; }
+            }
+            if (!seed_ok) continue;
+            int m = kClipSeedLen;
+            for (int i = kClipSeedLen; i < chk; ++i) {
+                const char cb = clip[ilen + i];
+                if (cb != 'N' && cb == ref[static_cast<size_t>(rpos_after + i)]) ++m;
+            }
+            if (m * 10 >= chk * 9) {
+                ++n_hits;
+                if (n_hits > 1) return {};
+                best = {true, false, ilen, m, chk};
+            }
+        }
+    }
+
+    if (n_hits != 1 || best.len < kMinClipIndelLen) return {};
+    return best;
+}
+
+// Mirror image for a leading (left) soft-clip immediately before aligned start
+// `rstart` (where `rpos_start = rstart - slice_start0`).
+inline ClipIndelHit resolve_left_clip_indel(
+    const char* clip,
+    int slen,
+    const std::string& ref,
+    int64_t rpos_start
+) noexcept {
+    const int64_t rlen = static_cast<int64_t>(ref.size());
+    if (slen < kMinClipLen || rpos_start <= 0 || rpos_start > rlen) return {};
+    int n_hits = 0;
+    ClipIndelHit best{};
+
+    // Deletion: clip[slen - chk .. slen) aligns to ref[rpos_start - dlen - chk .. rpos_start - dlen)
+    for (int dlen = 1; dlen <= kMaxIndelLen; ++dlen) {
+        const int64_t rend = rpos_start - dlen;
+        if (rend < kMinClipLen) break;
+        const int chk = static_cast<int>(std::min<int64_t>(slen, rend));
+        const int seed = std::min(chk, kClipSeedLen);
+        bool seed_ok = true;
+        for (int i = 1; i <= seed; ++i) {
+            const char cb = clip[slen - i];
+            const char rb = ref[static_cast<size_t>(rend - i)];
+            if (cb == 'N' || rb == 'N' || cb != rb) { seed_ok = false; break; }
+        }
+        if (!seed_ok) continue;
+        int m = seed;
+        for (int i = seed + 1; i <= chk; ++i) {
+            const char cb = clip[slen - i];
+            if (cb != 'N' && cb == ref[static_cast<size_t>(rend - i)]) ++m;
+        }
+        if (m * 10 >= chk * 9) {
+            ++n_hits;
+            if (n_hits > 1) return {};
+            best = {true, true, dlen, m, chk};
+        }
+    }
+
+    // Spanning insertion: clip[chk - cmp .. chk) aligns to ref[rpos_start - cmp .. rpos_start), chk = slen - ilen
+    if (rpos_start >= kClipSeedLen && slen >= 1 + kClipSeedLen) {
+        const int max_ilen = std::min(kMaxIndelLen, slen - kClipSeedLen);
+        for (int ilen = 1; ilen <= max_ilen; ++ilen) {
+            const int flank_len = slen - ilen;
+            const int chk = static_cast<int>(std::min<int64_t>(flank_len, rpos_start));
+            if (chk < kClipSeedLen) break;
+            bool seed_ok = true;
+            for (int i = 1; i <= kClipSeedLen; ++i) {
+                const char cb = clip[flank_len - i];
+                const char rb = ref[static_cast<size_t>(rpos_start - i)];
+                if (cb == 'N' || rb == 'N' || cb != rb) { seed_ok = false; break; }
+            }
+            if (!seed_ok) continue;
+            int m = kClipSeedLen;
+            for (int i = kClipSeedLen + 1; i <= chk; ++i) {
+                const char cb = clip[flank_len - i];
+                if (cb != 'N' && cb == ref[static_cast<size_t>(rpos_start - i)]) ++m;
+            }
+            if (m * 10 >= chk * 9) {
+                ++n_hits;
+                if (n_hits > 1) return {};
+                best = {true, false, ilen, m, chk};
+            }
+        }
+    }
+
+    if (n_hits != 1 || best.len < kMinClipIndelLen) return {};
+    return best;
+}
+
 inline uint8_t encode_base(char c) noexcept {
     switch (c) {
         case 'A': case 'a': return 0;
@@ -96,6 +255,19 @@ inline float align_read_to_hap(
     }
 
     const auto& pt = phred_table();
+    // Exact zero-gap fast path: if read matches H verbatim at center_offset with no N/low-Q<7,
+    // sum(pt.match[q]) is strictly optimal (all gap penalties < 0 and n_score = -0.25 < pt.match[7]).
+    if (center_offset >= 0 && center_offset + rlen <= hlen) {
+        bool exact = true;
+        float score = 0.0f;
+        for (int i = 0; i < rlen; ++i) {
+            const uint8_t rb = read_seq[i];
+            const uint8_t rq = std::min<uint8_t>(63, read_qual[i]);
+            if (rb >= 4 || rb != hap_seq[center_offset + i] || rq < 7) { exact = false; break; }
+            score += pt.match[rq];
+        }
+        if (exact) return score;
+    }
     // Row 0: free start anywhere in H within the band around center_offset
     for (int d = 0; d < width; ++d) {
         const int j = center_offset + (d - band_half);

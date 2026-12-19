@@ -1,4 +1,4 @@
-"""Unit, differential-twin, contract, security, and regression tests for SOLVUS v0.1.0."""
+"""Unit, differential-twin, contract, security, and regression tests for SOLVUS v0.2.0."""
 from __future__ import annotations
 
 import gzip
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.filterwarnings("error")
 
 
 def test_version_and_zero_knob_api():
-    assert solvus.__version__ == "0.1.0"
+    assert solvus.__version__ == "0.2.0"
     allowed = {
         "call_somatic": {
             "tumor_bam", "ref_fasta", "out_dir", "normal_bam", "region", "regions_bed",
@@ -277,7 +277,7 @@ def test_mini_bam_end_to_end_65bp_del_and_truncated_bam(tmp_path: Path):
     s1 = solvus.call_somatic(str(tb), str(fa), str(o1), normal_bam=str(nb), region="chrM:1-30000", threads=1)
     s4 = solvus.call_somatic(str(tb), str(fa), str(o4), normal_bam=str(nb), region="chrM:1-30000", threads=4)
     assert json.dumps(s1, sort_keys=True) == json.dumps(s4, sort_keys=True)
-    assert s1["channel_summary"]["mean_kappa_sub"] == 2500.0
+    assert 200.0 <= s1["channel_summary"]["mean_kappa_sub"] <= 25000.0
     v1 = gzip.open(o1 / "somatic.vcf.gz", "rb").read()
     assert v1 == gzip.open(o4 / "somatic.vcf.gz", "rb").read()
     passes = [ln.split("\t") for ln in v1.decode().splitlines() if not ln.startswith("#") and ln.split("\t")[6] == "PASS"]
@@ -293,3 +293,97 @@ def test_mini_bam_end_to_end_65bp_del_and_truncated_bam(tmp_path: Path):
     trunc.write_bytes(raw[: len(raw) // 2])
     (tmp_path / "trunc.bam.bai").write_bytes((tmp_path / "t.bam.bai").read_bytes())
     assert subprocess.run(["solvus", "call", "--tumor", str(trunc), "--ref", str(fa), "--region", "chrM:1-30000", "--out", str(tmp_path / "ot")], capture_output=True).returncode == 3
+
+
+def test_twin_parity_v020_grid_and_eb_priors():
+    rng = np.random.default_rng(2026)
+    for _ in range(250):
+        is_indel = bool(rng.random() < 0.3)
+        has_normal = bool(rng.random() < 0.85)
+        use_grid = bool(rng.random() < 0.75)
+        n_q = rng.integers(0, 8, size=3).tolist()
+        k_q = [int(rng.integers(0, n + 1)) for n in n_q]
+        n_f1_g = rng.integers(0, 12, size=9).tolist() if use_grid else [0] * 9
+        k_f1_g = [int(rng.integers(0, n + 1)) for n in n_f1_g] if use_grid else [0] * 9
+        n_f2_g = rng.integers(0, 12, size=9).tolist() if use_grid else [0] * 9
+        k_f2_g = [int(rng.integers(0, n + 1)) for n in n_f2_g] if use_grid else [0] * 9
+        nf1 = sum(n_f1_g) if use_grid else int(rng.integers(0, 35))
+        kf1 = sum(k_f1_g) if use_grid else int(rng.integers(0, nf1 + 1))
+        nf2 = sum(n_f2_g) if use_grid else int(rng.integers(0, 35))
+        kf2 = sum(k_f2_g) if use_grid else int(rng.integers(0, nf2 + 1))
+        t_ss_alt = sum(k_q) + kf1 + kf2
+        t_ss_ref = sum(n_q) + nf1 + nf2 - t_ss_alt
+        ndup = int(rng.integers(0, 8)) if rng.random() < 0.25 else 0
+        kdup = int(rng.integers(0, ndup + 1))
+        ndp = int(rng.integers(0, 80)) if has_normal else 0
+        nalt = int(rng.integers(0, min(ndp, 10) + 1)) if has_normal else 0
+        lc = {
+            "is_indel": is_indel, "is_del": bool(rng.random() < 0.5), "has_normal": has_normal,
+            "ref_idx": int(rng.integers(0, 4)), "alt_idx": int(rng.integers(0, 4)), "rep_bin": int(rng.integers(0, 4)),
+            "k_q": k_q, "n_q": n_q, "k_q3_f1r2": kf1, "n_q3_f1r2": nf1, "k_q3_f2r1": kf2, "n_q3_f2r1": nf2,
+            "k_q3_f1_g": k_f1_g, "n_q3_f1_g": n_f1_g, "k_q3_f2_g": k_f2_g, "n_q3_f2_g": n_f2_g,
+            "t_ss_ref": t_ss_ref, "t_ss_alt": t_ss_alt, "t_other_alt": int(rng.integers(0, 4)),
+            "t_alt_f1r2": kf1, "t_alt_f2r1": kf2, "t_ref_f1r2": nf1 - kf1, "t_ref_f2r1": nf2 - kf2,
+            "t_alt_fwd": t_ss_alt // 2, "t_alt_rev": t_ss_alt - t_ss_alt // 2,
+            "t_ref_fwd": t_ss_ref // 2, "t_ref_rev": t_ss_ref - t_ss_ref // 2,
+            "end_ref": rng.integers(0, 20, 3).tolist(), "end_alt": rng.integers(0, 5, 3).tolist(),
+            "clip_ref": rng.integers(0, 20, 3).tolist(), "clip_alt": rng.integers(0, 5, 3).tolist(),
+            "bq_ref": rng.integers(0, 20, 3).tolist(), "bq_alt": rng.integers(0, 5, 3).tolist(),
+            "mq_ref": rng.integers(0, 20, 3).tolist(), "mq_alt": rng.integers(0, 5, 3).tolist(),
+            "nm_ref": rng.integers(0, 20, 3).tolist(), "nm_alt": rng.integers(0, 5, 3).tolist(),
+            "t_n_dup": ndup, "t_k_dup": kdup, "t_k_disc": int(rng.integers(0, 3)), "t_n_dup_tot": ndup + 3,
+            "n_dp": ndp, "n_alt": nalt, "n_nearby_indel": nalt + int(rng.integers(0, 3)),
+        }
+        ch = {
+            "eps_f1r2": (10.0 ** rng.uniform(-5, -2, 12)).tolist(),
+            "eps_f2r1": (10.0 ** rng.uniform(-5, -2, 12)).tolist(),
+            "kappa_sub": (10.0 ** rng.uniform(2, 4.5, 12)).tolist(),
+            "eps_n": (10.0 ** rng.uniform(-4.5, -2, 12)).tolist(),
+            "kappa_n": (10.0 ** rng.uniform(2, 4.3, 12)).tolist(),
+            "log_prior_orient_f1r2": rng.uniform(-17, -9, 12).tolist(),
+            "log_prior_orient_f2r1": rng.uniform(-17, -9, 12).tolist(),
+            "end_err_mult": [float(rng.uniform(1.0, 12.0)), float(rng.uniform(1.0, 4.0)), 1.0],
+            "bq_err_mult": [float(rng.uniform(1.0, 20.0)), float(rng.uniform(0.5, 5.0)), float(rng.uniform(0.3, 1.0))],
+            "eps_q20": float(10.0 ** rng.uniform(-3.7, -1.5)),
+            "tin_fraction": float(rng.uniform(0.0, 0.1)) if rng.random() < 0.3 else 0.0,
+            "pi_som": float(10.0 ** rng.uniform(-6.5, -3.0)),
+            "pi_som_indel": float(10.0 ** rng.uniform(-6.5, -4.0)),
+            "pi_art_base": float(10.0 ** rng.uniform(-8, -6)),
+            "pi_art_orient": float(10.0 ** rng.uniform(-7, -4)),
+            "pi_art_strand": float(10.0 ** rng.uniform(-7, -4)),
+            "pi_art_end": float(10.0 ** rng.uniform(-7, -4)),
+            "pi_art_shared": float(10.0 ** rng.uniform(-7, -3.5)),
+            "pi_art_shared_indel": float(10.0 ** rng.uniform(-7, -5)),
+            "vaf_alpha": float(rng.uniform(0.4, 8.0)),
+            "vaf_beta": float(rng.uniform(0.8, 40.0)),
+        }
+        sc = _core.score_somatic_locus(lc, ch)
+        st = _twin.score_somatic_locus(lc, ch)
+        for a, b in zip(sc, st):
+            if math.isinf(a) and math.isinf(b) and a == b:
+                continue
+            assert math.isfinite(a) and math.isfinite(b)
+            scale = max(1.0, abs(b), abs(st[2]) if math.isfinite(st[2]) else 1.0, abs(st[3]) if math.isfinite(st[3]) else 1.0)
+            assert abs(a - b) / scale <= 1e-10
+
+
+def test_empty_segments_rejects_nan_snps_and_adaptive_pelt():
+    with pytest.raises(ValueError):
+        solvus.infer_cnv_ploidy([], [], [0], [np.nan], [0])
+    # Adaptive 2-channel PELT on diploid null vs sharp focal gain
+    rng = np.random.default_rng(77)
+    n = 120
+    chrs = np.array(["chr1"] * n)
+    starts = np.arange(n, dtype=np.int64) * 100_000
+    ends = starts + 100_000
+    s_bin = np.repeat(np.arange(n, dtype=np.int32), 50)
+    dp = rng.poisson(40, s_bin.size).astype(np.int32)
+    alt_null = rng.binomial(dp, 0.5).astype(np.int32)
+    lrr_null = rng.normal(0.0, 0.08, n)
+    segs_null = ploidy_mod.segment_bins_joint(chrs, starts, lrr_null, s_bin, dp, alt_null, end=ends)
+    assert len(segs_null) == 1
+    lrr_gain = lrr_null.copy()
+    lrr_gain[40:48] += 0.90
+    segs_gain = ploidy_mod.segment_bins_joint(chrs, starts, lrr_gain, s_bin, dp, alt_null, end=ends)
+    bps = sorted({int(s[1]) for s in segs_gain} | {int(s[2]) for s in segs_gain})
+    assert 4_000_000 in bps and 4_800_000 in bps

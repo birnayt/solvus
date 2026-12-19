@@ -44,6 +44,14 @@ def _logsumexp(xs: list[float]) -> float:
     return m + math.log(sum(math.exp(x - m) for x in xs))
 
 
+def _log_binom_coeff(n: int, k: int) -> float:
+    if k < 0 or k > n:
+        return _NEG_INF
+    if k == 0 or k == n:
+        return 0.0
+    return math.lgamma(n + 1.0) - math.lgamma(k + 1.0) - math.lgamma(n - k + 1.0)
+
+
 def _log_binom_pmf(k: int, n: int, p: float) -> float:
     if n < 0 or k < 0 or k > n:
         return _NEG_INF
@@ -250,6 +258,15 @@ def score_somatic_locus(counts: dict[str, Any], channel: dict[str, Any]) -> tupl
         v = counts.get(k, [0, 0, 0])
         return [int(v[0]), int(v[1]), int(v[2])]
 
+    def ga9(k: str) -> list[int]:
+        v = counts.get(k)
+        if v is None:
+            return [0] * 9
+        out = [0] * 9
+        for i in range(min(9, len(v))):
+            out[i] = int(v[i])
+        return out
+
     is_indel = bool(counts.get("is_indel", False))
     is_del = bool(counts.get("is_del", False))
     has_normal = bool(counts.get("has_normal", False))
@@ -262,6 +279,10 @@ def score_somatic_locus(counts: dict[str, Any], channel: dict[str, Any]) -> tupl
     n_q3_f1 = gi("n_q3_f1r2")
     k_q3_f2 = gi("k_q3_f2r1")
     n_q3_f2 = gi("n_q3_f2r1")
+    k_q3_f1_g = ga9("k_q3_f1_g")
+    n_q3_f1_g = ga9("n_q3_f1_g")
+    k_q3_f2_g = ga9("k_q3_f2_g")
+    n_q3_f2_g = ga9("n_q3_f2_g")
     t_ss_ref = gi("t_ss_ref")
     t_ss_alt = gi("t_ss_alt")
     t_other_alt = gi("t_other_alt")
@@ -307,6 +328,9 @@ def score_somatic_locus(counts: dict[str, Any], channel: dict[str, Any]) -> tupl
     kap_del = channel.get("kappa_del", [450.0, 120.0, 20.0, 5.0])
     eps_ins_n = channel.get("eps_ins_n", [1e-4, 6e-4, 5e-3, 3e-2])
     eps_del_n = channel.get("eps_del_n", [1.2e-4, 8e-4, 6e-3, 4e-2])
+    end_err_mult = [float(x) for x in channel.get("end_err_mult", [1.0, 1.0, 1.0])]
+    bq_err_mult = [float(x) for x in channel.get("bq_err_mult", [1.0, 1.0, 1.0])]
+    eps_q20 = float(channel.get("eps_q20", 0.004))
     eps_ss = float(channel.get("eps_ss", 0.002))
     eps_dup = float(channel.get("eps_dup", 1e-6))
     kap_dup = float(channel.get("kappa_dup", 1e5))
@@ -316,7 +340,11 @@ def score_somatic_locus(counts: dict[str, Any], channel: dict[str, Any]) -> tupl
     pi_ghet = float(channel.get("pi_germ_het", 7e-4))
     pi_ghom = float(channel.get("pi_germ_hom", 3e-4))
     pi_art = float(channel.get("pi_art_base", 1e-7))
+    pi_art_or = float(channel.get("pi_art_orient", pi_art))
+    pi_art_str = float(channel.get("pi_art_strand", pi_art))
+    pi_art_end = float(channel.get("pi_art_end", pi_art))
     pi_sh = float(channel.get("pi_art_shared", 5e-7))
+    pi_sh_ind = float(channel.get("pi_art_shared_indel", pi_sh))
 
     rb = rep_bin
     si = _sub_idx(ref_idx, alt_idx)
@@ -328,38 +356,102 @@ def score_somatic_locus(counts: dict[str, Any], channel: dict[str, Any]) -> tupl
         kap_n = max(15.0, kap)
     else:
         rm = max(1.0, float(rep_mult[rb]))
-        e_f1 = max(7e-5, min(0.25, float(eps_f1_arr[si]) * rm))
-        e_f2 = max(7e-5, min(0.25, float(eps_f2_arr[si]) * rm))
+        e_f1 = max(2.0e-5, min(0.25, float(eps_f1_arr[si]) * rm))
+        e_f2 = max(2.0e-5, min(0.25, float(eps_f2_arr[si]) * rm))
         kap = float(kap_sub_arr[si]) if rb == 0 else min(float(kap_sub_arr[si]), float(rep_kap[rb]))
         e_n = max(1e-4, min(0.25, float(eps_n_arr[si]) * math.sqrt(rm)))
         kap_n = float(kap_n_arr[si]) if rb == 0 else min(float(kap_n_arr[si]), max(40.0, float(rep_kap[rb])))
 
-    e_q = (0.42, 0.04, max(0.004, 0.5 * (e_f1 + e_f2)))
+    eq2_base = 0.004 if is_indel else max(2e-4, min(0.05, eps_q20))
+    e_q = (0.42, 0.04, max(eq2_base, 0.5 * (e_f1 + e_f2)))
     k_q_kap = (20.0, 100.0, min(kap, 400.0))
     kap_som = 500.0
 
+    n_hi = n_q3_f1 + n_q3_f2 + n_q[2]
+    k_hi = k_q3_f1 + k_q3_f2 + k_q[2]
+    lc_hi_sub = 0.0 if is_indel else (
+        _log_binom_coeff(n_q[2], k_q[2])
+        + _log_binom_coeff(n_q3_f1, k_q3_f1)
+        + _log_binom_coeff(n_q3_f2, k_q3_f2)
+    )
+    e_f1_bar = e_f1
+    e_f2_bar = e_f2
+    snv_hi_ll_null = 0.0
+    if not is_indel and n_hi > 0:
+        e_base = max(2.0e-5, min(0.25, 0.5 * (e_f1 + e_f2)))
+        M_tot = 0.0
+        sum_lm = 0.0
+
+        def accum_orient(k_tot: int, n_tot: int, kg: list[int], ng: list[int], e0: float) -> float:
+            nonlocal M_tot, sum_lm
+            if n_tot <= 0:
+                return e0
+            m_o = 0.0
+            if sum(ng) == n_tot:
+                for qb in range(3):
+                    bm = max(1e-3, bq_err_mult[qb])
+                    for eb in range(3):
+                        idx = qb * 3 + eb
+                        if ng[idx] <= 0:
+                            continue
+                        em = max(1e-3, end_err_mult[eb])
+                        eff_e = max(1.5e-5, min(0.50, e0 * bm * em))
+                        mc = eff_e / e_base
+                        m_o += float(ng[idx]) * mc
+                        if kg[idx] > 0:
+                            sum_lm += float(kg[idx]) * math.log(mc)
+            else:
+                eff_e = max(1.5e-5, min(0.50, e0))
+                mc = eff_e / e_base
+                m_o = float(n_tot) * mc
+                if k_tot > 0:
+                    sum_lm += float(k_tot) * math.log(mc)
+            M_tot += m_o
+            return max(1.5e-5, min(0.25, e_base * (m_o / float(n_tot))))
+
+        e_f1_bar = accum_orient(k_q3_f1, n_q3_f1, k_q3_f1_g, n_q3_f1_g, e_f1)
+        e_f2_bar = accum_orient(k_q3_f2, n_q3_f2, k_q3_f2_g, n_q3_f2_g, e_f2)
+        if n_q[2] > 0:
+            eff_e2 = max(1.5e-5, min(0.50, e_q[2]))
+            mc2 = eff_e2 / e_base
+            M_tot += float(n_q[2]) * mc2
+            if k_q[2] > 0:
+                sum_lm += float(k_q[2]) * math.log(mc2)
+        a0 = kap * e_base
+        dn = float(n_hi)
+        snv_hi_ll_null = (
+            log_betabinom(k_hi, n_hi, a0, kap * (1.0 - e_base))
+            - _log_binom_coeff(n_hi, k_hi)
+            + sum_lm
+            - (a0 + float(k_hi)) * (math.log(kap + M_tot) - math.log(kap + dn))
+        )
+
     def ss_ll_null() -> float:
         s = 0.0
-        for b in range(3):
+        b_lim = 3 if is_indel else 2
+        for b in range(b_lim):
             if n_q[b] > 0:
                 s += log_betabinom(k_q[b], n_q[b], k_q_kap[b] * e_q[b], k_q_kap[b] * (1.0 - e_q[b]))
-        if n_q3_f1 > 0:
-            s += log_betabinom(k_q3_f1, n_q3_f1, kap * e_f1, kap * (1.0 - e_f1))
-        if n_q3_f2 > 0:
-            s += log_betabinom(k_q3_f2, n_q3_f2, kap * e_f2, kap * (1.0 - e_f2))
+        if is_indel:
+            if n_q3_f1 > 0:
+                s += log_betabinom(k_q3_f1, n_q3_f1, kap * e_f1, kap * (1.0 - e_f1))
+            if n_q3_f2 > 0:
+                s += log_betabinom(k_q3_f2, n_q3_f2, kap * e_f2, kap * (1.0 - e_f2))
+        else:
+            s += snv_hi_ll_null
         return s
 
     def ss_ll_at_f(f: float) -> float:
-        s = 0.0
+        s = -lc_hi_sub
         for b in range(3):
             if n_q[b] > 0:
                 p = f * (1.0 - e_q[b]) + (1.0 - f) * e_q[b]
                 s += log_betabinom(k_q[b], n_q[b], kap_som * p, kap_som * (1.0 - p))
         if n_q3_f1 > 0:
-            p = f * (1.0 - e_f1) + (1.0 - f) * e_f1
+            p = f * (1.0 - e_f1_bar) + (1.0 - f) * e_f1_bar
             s += log_betabinom(k_q3_f1, n_q3_f1, kap_som * p, kap_som * (1.0 - p))
         if n_q3_f2 > 0:
-            p = f * (1.0 - e_f2) + (1.0 - f) * e_f2
+            p = f * (1.0 - e_f2_bar) + (1.0 - f) * e_f2_bar
             s += log_betabinom(k_q3_f2, n_q3_f2, kap_som * p, kap_som * (1.0 - p))
         return s
 
@@ -384,8 +476,8 @@ def score_somatic_locus(counts: dict[str, Any], channel: dict[str, Any]) -> tupl
     cov_s_f = log_betabinom(t_alt_fwd, n_alt_str, 12.0, 0.5) if n_alt_str > 0 else 0.0
     cov_s_r = log_betabinom(t_alt_fwd, n_alt_str, 0.5, 12.0) if n_alt_str > 0 else 0.0
 
-    cov_end_sh = _log_dirmult3(end_alt[0], end_alt[1], end_alt[2], 0.5 + end_ref[0], 0.5 + end_ref[1], 2.0 + end_ref[2])
-    cov_end_ar = _log_dirmult3(end_alt[0], end_alt[1], end_alt[2], 6.0, 5.0, 0.4)
+    cov_end_sh = _log_dirmult3(end_alt[0], end_alt[1], end_alt[2], 0.25 + end_ref[0], 0.45 + end_ref[1], 3.3 + end_ref[2])
+    cov_end_ar = _log_dirmult3(end_alt[0], end_alt[1], end_alt[2], 6.5, 3.5, 0.25)
     cov_clip_sh = _log_dirmult3(clip_alt[0], clip_alt[1], clip_alt[2], 0.3 + clip_ref[0], 0.5 + clip_ref[1], 3.0 + clip_ref[2])
     cov_clip_ar = _log_dirmult3(clip_alt[0], clip_alt[1], clip_alt[2], 9.0, 1.5, 0.4)
     cov_bq_sh = _log_dirmult3(bq_alt[0], bq_alt[1], bq_alt[2], 0.3 + bq_ref[0], 0.5 + bq_ref[1], 4.0 + bq_ref[2])
@@ -420,7 +512,12 @@ def score_somatic_locus(counts: dict[str, Any], channel: dict[str, Any]) -> tupl
         b_aa.append(lw_art[i] + l_ss + l_dp + n_ll_null)
         b_as.append(lw_art[i] + l_ss + dup_ll_null + n_ll_null)
         if has_normal and n_dp > 0:
-            b_sh.append(lw_art[i] + l_ss + l_dp + log_betabinom(n_alt_shared, n_dp, 0.05 + 40.0 * f, 0.05 + 40.0 * (1.0 - f)))
+            l_n_sh = (
+                log_betabinom(n_alt_shared, n_dp, 0.05 + 40.0 * f, 0.05 + 40.0 * (1.0 - f))
+                if is_indel
+                else _log_binom_pmf(n_alt_shared, n_dp, _clamp_prob(f * (1.0 - e_n) + (1.0 - f) * e_n, 1e-6))
+            )
+            b_sh.append(lw_art[i] + l_ss + l_dp + l_n_sh)
         else:
             b_sh.append(_NEG_INF)
         b_gh.append((lw_ghet_t[i] if has_normal else lw_ghet_to[i]) + l_ss + l_dp + n_ghet_ll)
@@ -455,9 +552,12 @@ def score_somatic_locus(counts: dict[str, Any], channel: dict[str, Any]) -> tupl
     lp_gh = math.log(max(1e-12, pi_ghet))
     lp_gm = math.log(max(1e-12, pi_ghom))
     lp_art = math.log(max(1e-12, pi_art))
-    lp_of1 = lp_art if is_indel else float(lp_of1_arr[si])
-    lp_of2 = lp_art if is_indel else float(lp_of2_arr[si])
-    lp_sh = math.log(max(1e-12, pi_sh))
+    lp_or = math.log(max(1e-12, pi_art_or))
+    lp_str = math.log(max(1e-12, pi_art if is_indel else pi_art_str))
+    lp_end = math.log(max(1e-12, pi_art if is_indel else pi_art_end))
+    lp_of1 = lp_art if is_indel else max(float(lp_of1_arr[si]), lp_or)
+    lp_of2 = lp_art if is_indel else max(float(lp_of2_arr[si]), lp_or)
+    lp_sh = math.log(max(1e-12, pi_sh_ind if is_indel else pi_sh))
     lp_ssd = math.log(max(1e-12, pi_som * 0.5))
 
     unnorm = [
@@ -467,9 +567,9 @@ def score_somatic_locus(counts: dict[str, Any], channel: dict[str, Any]) -> tupl
         lp_gm + ll_ghom,
         lp_of1 + arts[0],
         lp_of2 + arts[1],
-        lp_art + arts[2],
-        lp_art + arts[3],
-        lp_art + arts[4],
+        lp_str + arts[2],
+        lp_str + arts[3],
+        lp_end + arts[4],
         lp_art + arts[5],
         lp_art + arts[6],
         lp_art + arts[7],

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import glob
 import os
 import shutil
 import subprocess
@@ -144,6 +145,7 @@ ext_modules = [
     Extension(
         "solvus._core",
         sources=["src/solvus_core/bindings.cpp", "src/solvus_core/ploidy_hmm.cpp"],
+        depends=sorted(glob.glob("src/solvus_core/*.hpp")),
         language="c++",
     )
 ]
