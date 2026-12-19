@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -171,6 +172,18 @@ py::dict channel_to_dict(const solvus::ChannelModel& ch) {
 
 
 
+void validate_csr_offsets(const int64_t* offs, size_t n_segs, int64_t n_snps) {
+    if (n_segs == 0) return;
+    if (offs[0] < 0 || offs[0] > n_snps) {
+        throw py::value_error("seg_offsets out of bounds");
+    }
+    for (size_t s = 0; s < n_segs; ++s) {
+        if (offs[s + 1] < offs[s] || offs[s + 1] > n_snps) {
+            throw py::value_error("seg_offsets must be non-decreasing and within [0, len(alt)]");
+        }
+    }
+}
+
 py::array_t<double> py_phased_baf_segments_grid(
     py::array_t<int64_t, py::array::c_style | py::array::forcecast> seg_offsets,
     py::array_t<int32_t, py::array::c_style | py::array::forcecast> alt,
@@ -183,12 +196,16 @@ py::array_t<double> py_phased_baf_segments_grid(
     double p_center,
     int threads
 ) {
-    int64_t S = static_cast<int64_t>(seg_offsets.size()) - 1;
+    int64_t S = (seg_offsets.size() > 0) ? (static_cast<int64_t>(seg_offsets.size()) - 1) : 0;
     int64_t G = static_cast<int64_t>(p_grid.size());
+    if (alt.size() != dp.size()) {
+        throw py::value_error("alt and dp must have equal length");
+    }
+    const int64_t* offs = seg_offsets.data();
+    validate_csr_offsets(offs, static_cast<size_t>(S), static_cast<int64_t>(alt.size()));
     py::array_t<double> out({S, G});
     if (S <= 0 || G <= 0) return out;
     auto out_buf = out.mutable_data();
-    const int64_t* offs = seg_offsets.data();
     const int32_t* alt_p = alt.data();
     const int32_t* dp_p = dp.data();
     const double* pg = p_grid.data();
@@ -199,10 +216,12 @@ py::array_t<double> py_phased_baf_segments_grid(
     const int8_t* ph_p = nullptr;
     if (!ps_obj.is_none()) {
         ps_arr = ps_obj.cast<py::array_t<int64_t, py::array::c_style | py::array::forcecast>>();
+        if (ps_arr.size() != alt.size()) throw py::value_error("ps and alt must have equal length");
         ps_p = ps_arr.data();
     }
     if (!phase_obj.is_none()) {
         ph_arr = phase_obj.cast<py::array_t<int8_t, py::array::c_style | py::array::forcecast>>();
+        if (ph_arr.size() != alt.size()) throw py::value_error("phase and alt must have equal length");
         ph_p = ph_arr.data();
     }
 
@@ -244,8 +263,16 @@ std::pair<double, double> py_phased_baf_fb_switches(
     double p_center,
     int threads
 ) {
-    int64_t S = static_cast<int64_t>(seg_offsets.size()) - 1;
+    int64_t S = (seg_offsets.size() > 0) ? (static_cast<int64_t>(seg_offsets.size()) - 1) : 0;
+    if (alt.size() != dp.size() || alt.size() != ps.size() || alt.size() != phase.size()) {
+        throw py::value_error("alt, dp, ps, and phase must have equal length");
+    }
+    if (S <= 0) return {0.0, 0.0};
+    if (static_cast<int64_t>(seg_pmaj.size()) != S) {
+        throw py::value_error("seg_p_major length must equal number of segments");
+    }
     const int64_t* offs = seg_offsets.data();
+    validate_csr_offsets(offs, static_cast<size_t>(S), static_cast<int64_t>(alt.size()));
     const int32_t* alt_p = alt.data();
     const int32_t* dp_p = dp.data();
     const int64_t* ps_p = ps.data();
@@ -294,6 +321,9 @@ double py_ploidy_segment_loglik(
         if (seq.size() == 2) {
             auto alt = seq[0].cast<py::array_t<int32_t, py::array::c_style | py::array::forcecast>>();
             auto dp = seq[1].cast<py::array_t<int32_t, py::array::c_style | py::array::forcecast>>();
+            if (alt.size() != dp.size()) {
+                throw py::value_error("baf_counts alt and dp must have equal length");
+            }
             return solvus::ploidy_segment_loglik(lrr, alt.data(), dp.data(), static_cast<int64_t>(alt.size()), rho, psi, n_a, n_b, sigma_lrr);
         }
     }
@@ -454,7 +484,15 @@ PYBIND11_MODULE(_core, m) {
         py::array_t<double, py::array::c_style | py::array::forcecast> p_grid,
         double switch_err, double conc, int threads
     ) {
-        bool is_phased = !ps_obj.is_none() && !phase_obj.is_none();
+        if (alt.size() != dp.size()) {
+            throw py::value_error("alt and dp must have equal length");
+        }
+        bool has_ps = !ps_obj.is_none();
+        bool has_phase = !phase_obj.is_none();
+        if (has_ps != has_phase) {
+            throw py::value_error("ps and phase must either both be provided or both be None");
+        }
+        bool is_phased = has_ps && has_phase;
         py::array_t<int64_t, py::array::c_style | py::array::forcecast> ps_arr;
         py::array_t<int8_t, py::array::c_style | py::array::forcecast> ph_arr;
         const int64_t* ps_p = nullptr;
@@ -462,11 +500,15 @@ PYBIND11_MODULE(_core, m) {
         if (is_phased) {
             ps_arr = ps_obj.cast<py::array_t<int64_t, py::array::c_style | py::array::forcecast>>();
             ph_arr = phase_obj.cast<py::array_t<int8_t, py::array::c_style | py::array::forcecast>>();
+            if (ps_arr.size() != alt.size() || ph_arr.size() != alt.size()) {
+                throw py::value_error("ps, phase, and alt must have equal length");
+            }
             ps_p = ps_arr.data();
             ph_p = ph_arr.data();
         }
         size_t n_segs = (seg_offsets.size() > 0) ? static_cast<size_t>(seg_offsets.size() - 1) : 0;
         size_t n_grid = static_cast<size_t>(p_grid.size());
+        validate_csr_offsets(seg_offsets.data(), n_segs, static_cast<int64_t>(alt.size()));
         std::vector<double> tab;
         {
             py::gil_scoped_release rel;
@@ -494,6 +536,24 @@ PYBIND11_MODULE(_core, m) {
         size_t n_st = static_cast<size_t>(states_a.size());
         size_t n_r = static_cast<size_t>(rho_grid.size());
         size_t n_p = static_cast<size_t>(psi_grid.size());
+        if (static_cast<size_t>(seg_w.size()) != n_segs) {
+            throw py::value_error("seg_w must have the same length as seg_lrr");
+        }
+        if (static_cast<size_t>(states_b.size()) != n_st) {
+            throw py::value_error("states_a and states_b must have equal length");
+        }
+        if (n_segs > 0 && n_st > 0 && n_grid == 0) {
+            throw py::value_error("p_grid must be non-empty");
+        }
+        if (baf_table.ndim() == 2 && (static_cast<size_t>(baf_table.shape(0)) != n_segs || static_cast<size_t>(baf_table.shape(1)) != n_grid)) {
+            throw py::value_error("baf_table shape must equal (len(seg_lrr), len(p_grid))");
+        }
+        if (n_grid > 0 && n_segs > std::numeric_limits<size_t>::max() / n_grid) {
+            throw py::value_error("baf_table dimensions overflow");
+        }
+        if (static_cast<size_t>(baf_table.size()) != n_segs * n_grid) {
+            throw py::value_error("baf_table size must equal len(seg_lrr) * len(p_grid)");
+        }
         std::vector<double> sc;
         {
             py::gil_scoped_release rel;
