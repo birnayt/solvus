@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -10,7 +11,7 @@ double phased_baf_loglik(
     const int32_t* dp,
     const int64_t* ps,
     const int8_t* phase,
-    size_t n,
+    std::size_t n,
     double p_major,
     double switch_err,
     double conc = 0.0
@@ -19,7 +20,7 @@ double phased_baf_loglik(
 double unphased_baf_loglik(
     const int32_t* alt,
     const int32_t* dp,
-    size_t n,
+    std::size_t n,
     double p_major,
     double conc = 0.0
 );
@@ -33,9 +34,9 @@ std::vector<double> precompute_baf_table(
     const int8_t* phase,
     bool is_phased,
     const int64_t* seg_offsets,
-    size_t n_segs,
+    std::size_t n_segs,
     const double* p_grid,
-    size_t n_grid,
+    std::size_t n_grid,
     double switch_err,
     double conc,
     int threads
@@ -45,7 +46,7 @@ double ploidy_segment_loglik(
     double lrr,
     const int32_t* alt,
     const int32_t* dp,
-    size_t n_snps,
+    std::size_t n_snps,
     double rho,
     double psi,
     int n_a,
@@ -61,16 +62,16 @@ std::vector<double> eval_ploidy_grid(
     const double* seg_lrr,
     const double* seg_w,
     const double* baf_table,
-    size_t n_segs,
+    std::size_t n_segs,
     const double* p_grid,
-    size_t n_grid,
+    std::size_t n_grid,
     const int32_t* states_a,
     const int32_t* states_b,
-    size_t n_states,
+    std::size_t n_states,
     const double* rho_grid,
-    size_t n_rho,
+    std::size_t n_rho,
     const double* psi_grid,
-    size_t n_psi,
+    std::size_t n_psi,
     double sigma_lrr,
     double t_df,
     int threads
