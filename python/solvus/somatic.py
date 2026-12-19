@@ -237,12 +237,14 @@ def _scan_somatic_pysam(
             rseq = ref.fetch(chrom, s0, e0).upper()
             gc = rseq.count("G") + rseq.count("C")
             acgt = gc + rseq.count("A") + rseq.count("T")
-            tr = sum(1 for r in tf.fetch(chrom, s0, e0) if not (r.is_unmapped or r.is_secondary or r.is_supplementary or r.is_duplicate) and r.mapping_quality >= 20)
-            nr = sum(1 for r in nf.fetch(chrom, s0, e0) if not (r.is_unmapped or r.is_secondary or r.is_supplementary or r.is_duplicate) and r.mapping_quality >= 20) if nf else 0
+            tr = sum(1 for r in tf.fetch(chrom, s0, e0) if not (r.is_unmapped or r.is_secondary or r.is_supplementary or r.is_duplicate or r.is_qcfail) and r.mapping_quality >= 20)
+            nr = sum(1 for r in nf.fetch(chrom, s0, e0) if not (r.is_unmapped or r.is_secondary or r.is_supplementary or r.is_duplicate or r.is_qcfail) and r.mapping_quality >= 20) if nf else 0
             depth_bins.append((sid, chrom, s0, e0, tr, nr, gc, acgt))
 
             for col in tf.pileup(chrom, s0, e0, truncate=True, stepper="nofilter", max_depth=10000):
                 pos0 = col.reference_pos
+                if pos0 < s0 or pos0 - s0 >= len(rseq):
+                    continue
                 rb_c = rseq[pos0 - s0]
                 rb = base_map.get(rb_c, -1)
                 if rb < 0:
@@ -253,16 +255,21 @@ def _scan_somatic_pysam(
                     if pr.is_del or pr.is_refskip:
                         continue
                     r = pr.alignment
-                    if r.is_unmapped or r.is_secondary or r.is_supplementary or r.is_duplicate:
+                    if r.is_unmapped or r.is_secondary or r.is_supplementary or r.is_duplicate or r.is_qcfail:
                         continue
+                    qseq = r.query_sequence
                     qpos = pr.query_position
-                    qb_c = r.query_sequence[qpos].upper()
+                    if qseq is None or qpos is None or qpos < 0 or qpos >= len(qseq):
+                        continue
+                    qb_c = qseq[qpos].upper()
                     qb = base_map.get(qb_c, -1)
                     if qb < 0:
                         continue
                     cnts[qb] += 1
-                    bq = r.query_qualities[qpos] if r.query_qualities else 30
-                    obs.append((qb, bq, r.mapping_quality, (r.is_read1 and not r.is_reverse) or (r.is_read2 and r.is_reverse), r.is_reverse, min(qpos, len(r.query_sequence) - 1 - qpos)))
+                    qqual = r.query_qualities
+                    bq = qqual[qpos] if (qqual is not None and qpos < len(qqual)) else 0
+                    f1r2 = (not r.is_reverse) if not r.is_paired else ((r.is_read1 and not r.is_reverse) or (r.is_read2 and r.is_reverse))
+                    obs.append((qb, bq, r.mapping_quality, f1r2, r.is_reverse, min(qpos, len(qseq) - 1 - qpos)))
                 best_a = max([a for a in range(4) if a != rb], key=lambda a: cnts[a])
                 if cnts[best_a] < 2:
                     continue
@@ -274,9 +281,13 @@ def _scan_somatic_pysam(
                             if pr.is_del or pr.is_refskip:
                                 continue
                             r = pr.alignment
-                            if r.is_unmapped or r.is_secondary or r.is_supplementary or r.is_duplicate:
+                            if r.is_unmapped or r.is_secondary or r.is_supplementary or r.is_duplicate or r.is_qcfail:
                                 continue
-                            qb = base_map.get(r.query_sequence[pr.query_position].upper(), -1)
+                            qseq = r.query_sequence
+                            qpos = pr.query_position
+                            if qseq is None or qpos is None or qpos < 0 or qpos >= len(qseq):
+                                continue
+                            qb = base_map.get(qseq[qpos].upper(), -1)
                             if qb >= 0:
                                 ndp += 1
                                 if qb == best_a:
