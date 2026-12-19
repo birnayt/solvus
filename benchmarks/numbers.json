@@ -1,0 +1,1685 @@
+{
+  "package": "solvus",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "source_sha256": "c1f43cc3210e9e90e383d37e4c09cb87ddc61abb7fbb684fc9a39b15d07a883c",
+  "source_sha256_scope": "Sorted SHA-256 of tracked *.hpp, *.cpp, *.py, and pyproject.toml under src/, python/, setup.py, pyproject.toml.",
+  "hardware": {
+    "cpu_host": "32-vCPU x86_64 Linux host, 1.2 TiB RAM",
+    "solvus_matched_threads": "CPU (4 threads)",
+    "mutect2_threads": "CPU (4 threads; 2 threads on GIAB mixtures)",
+    "lofreq_threads": "CPU (4 threads)",
+    "varscan2_threads": "CPU (1 thread)",
+    "facets_threads": "CPU (1 thread)",
+    "versions": {
+      "solvus": "0.1.0 (C++20, OpenMP, htslib)",
+      "mutect2": "GATK 4.6.2.0 Mutect2 + LearnReadOrientationModel + FilterMutectCalls",
+      "lofreq": "LoFreq 2.1.5 somatic (SNV-only default)",
+      "varscan2": "VarScan 2.4.6 somatic + processSomatic hc",
+      "facets": "FACETS 0.6.2 + snp-pileup 0.6.2"
+    }
+  },
+  "diagnostics": {
+    "converged": true,
+    "nan_count": 0,
+    "inf_count": 0,
+    "cap_hit": false,
+    "twin_log_betabinom_max_rel_err": 5.0039e-11,
+    "twin_phased_baf_max_rel_err": 1.089e-15,
+    "thread_invariance_1t_4t_vcf": true,
+    "thread_invariance_1t_4t_json": true
+  },
+  "dev_snv_indel": {
+    "fd_chr20_10m": {
+      "solvus": {
+        "snv": {
+          "tp": 130,
+          "fp": 1,
+          "fn": 23,
+          "precision": 0.99237,
+          "recall": 0.84967,
+          "f1": 0.91549
+        },
+        "indel": {
+          "tp": 7,
+          "fp": 0,
+          "fn": 1,
+          "precision": 1.0,
+          "recall": 0.875,
+          "f1": 0.93333
+        },
+        "wall_sec_8t": 3.395,
+        "wall_sec_4t": 4.903
+      },
+      "mutect2": {
+        "snv": {
+          "tp": 133,
+          "fp": 3,
+          "fn": 20,
+          "precision": 0.97794,
+          "recall": 0.86928,
+          "f1": 0.92042
+        },
+        "indel": {
+          "tp": 7,
+          "fp": 5,
+          "fn": 1,
+          "precision": 0.58333,
+          "recall": 0.875,
+          "f1": 0.7
+        },
+        "wall_sec": 183.81,
+        "hardware": "CPU (4 threads)"
+      },
+      "lofreq": {
+        "snv": {
+          "tp": 135,
+          "fp": 2,
+          "fn": 18,
+          "precision": 0.9854,
+          "recall": 0.88235,
+          "f1": 0.93103
+        },
+        "indel": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 8,
+          "precision": 1.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "wall_sec": 95.28,
+        "hardware": "CPU (4 threads)"
+      },
+      "varscan2": {
+        "snv": {
+          "tp": 109,
+          "fp": 7,
+          "fn": 44,
+          "precision": 0.93966,
+          "recall": 0.71242,
+          "f1": 0.81041
+        },
+        "indel": {
+          "tp": 5,
+          "fp": 7,
+          "fn": 3,
+          "precision": 0.41667,
+          "recall": 0.625,
+          "f1": 0.5
+        },
+        "wall_sec": 171.44,
+        "hardware": "CPU (1 thread)"
+      }
+    },
+    "ffpe24_gz": {
+      "solvus": {
+        "snv": {
+          "tp": 213,
+          "fp": 15,
+          "fn": 38,
+          "precision": 0.93421,
+          "recall": 0.84861,
+          "f1": 0.88935
+        },
+        "indel": {
+          "tp": 10,
+          "fp": 3,
+          "fn": 4,
+          "precision": 0.76923,
+          "recall": 0.71429,
+          "f1": 0.74074
+        },
+        "wall_sec_8t": 8.279,
+        "wall_sec_4t": 12.974
+      },
+      "mutect2": {
+        "snv": {
+          "tp": 209,
+          "fp": 40,
+          "fn": 42,
+          "precision": 0.83936,
+          "recall": 0.83267,
+          "f1": 0.836
+        },
+        "indel": {
+          "tp": 12,
+          "fp": 16,
+          "fn": 2,
+          "precision": 0.42857,
+          "recall": 0.85714,
+          "f1": 0.57143
+        },
+        "wall_sec": 598.35,
+        "hardware": "CPU (4 threads)"
+      },
+      "lofreq": {
+        "snv": {
+          "tp": 192,
+          "fp": 37,
+          "fn": 59,
+          "precision": 0.83843,
+          "recall": 0.76494,
+          "f1": 0.8
+        },
+        "indel": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 14,
+          "precision": 1.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "wall_sec": 237.19,
+        "hardware": "CPU (4 threads)"
+      },
+      "varscan2": {
+        "snv": {
+          "tp": 204,
+          "fp": 13,
+          "fn": 47,
+          "precision": 0.94009,
+          "recall": 0.81275,
+          "f1": 0.87179
+        },
+        "indel": {
+          "tp": 8,
+          "fp": 3,
+          "fn": 6,
+          "precision": 0.72727,
+          "recall": 0.57143,
+          "f1": 0.64
+        },
+        "wall_sec": 314.13,
+        "hardware": "CPU (1 thread)"
+      }
+    },
+    "spp50_50": {
+      "solvus": {
+        "snv": {
+          "tp": 187,
+          "fp": 3,
+          "fn": 64,
+          "precision": 0.98421,
+          "recall": 0.74502,
+          "f1": 0.84807
+        },
+        "indel": {
+          "tp": 5,
+          "fp": 3,
+          "fn": 9,
+          "precision": 0.625,
+          "recall": 0.35714,
+          "f1": 0.45455
+        },
+        "wall_sec_8t": 5.039,
+        "wall_sec_4t": 8.694
+      },
+      "mutect2": {
+        "snv": {
+          "tp": 199,
+          "fp": 4,
+          "fn": 52,
+          "precision": 0.9803,
+          "recall": 0.79283,
+          "f1": 0.87665
+        },
+        "indel": {
+          "tp": 11,
+          "fp": 6,
+          "fn": 3,
+          "precision": 0.64706,
+          "recall": 0.78571,
+          "f1": 0.70968
+        },
+        "wall_sec": 370.13,
+        "hardware": "CPU (4 threads)"
+      },
+      "lofreq": {
+        "snv": {
+          "tp": 193,
+          "fp": 12,
+          "fn": 58,
+          "precision": 0.94146,
+          "recall": 0.76892,
+          "f1": 0.84649
+        },
+        "indel": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 14,
+          "precision": 1.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "wall_sec": 168.64,
+        "hardware": "CPU (4 threads)"
+      },
+      "varscan2": {
+        "snv": {
+          "tp": 90,
+          "fp": 9,
+          "fn": 161,
+          "precision": 0.90909,
+          "recall": 0.35857,
+          "f1": 0.51429
+        },
+        "indel": {
+          "tp": 3,
+          "fp": 10,
+          "fn": 11,
+          "precision": 0.23077,
+          "recall": 0.21429,
+          "f1": 0.22222
+        },
+        "wall_sec": 277.06,
+        "hardware": "CPU (1 thread)"
+      }
+    },
+    "spp50_20": {
+      "solvus": {
+        "snv": {
+          "tp": 92,
+          "fp": 5,
+          "fn": 159,
+          "precision": 0.94845,
+          "recall": 0.36653,
+          "f1": 0.52874
+        },
+        "indel": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 12,
+          "precision": 1.0,
+          "recall": 0.14286,
+          "f1": 0.25
+        },
+        "wall_sec_8t": 4.915,
+        "wall_sec_4t": 8.432
+      },
+      "mutect2": {
+        "snv": {
+          "tp": 122,
+          "fp": 11,
+          "fn": 129,
+          "precision": 0.91729,
+          "recall": 0.48606,
+          "f1": 0.63542
+        },
+        "indel": {
+          "tp": 7,
+          "fp": 6,
+          "fn": 7,
+          "precision": 0.53846,
+          "recall": 0.5,
+          "f1": 0.51852
+        },
+        "wall_sec": 343.1,
+        "hardware": "CPU (4 threads)"
+      },
+      "lofreq": {
+        "snv": {
+          "tp": 113,
+          "fp": 8,
+          "fn": 138,
+          "precision": 0.93388,
+          "recall": 0.4502,
+          "f1": 0.60753
+        },
+        "indel": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 14,
+          "precision": 1.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "wall_sec": 161.6,
+        "hardware": "CPU (4 threads)"
+      },
+      "varscan2": {
+        "snv": {
+          "tp": 3,
+          "fp": 8,
+          "fn": 248,
+          "precision": 0.27273,
+          "recall": 0.01195,
+          "f1": 0.0229
+        },
+        "indel": {
+          "tp": 1,
+          "fp": 4,
+          "fn": 13,
+          "precision": 0.2,
+          "recall": 0.07143,
+          "f1": 0.10526
+        },
+        "wall_sec": 277.1,
+        "hardware": "CPU (1 thread)"
+      }
+    },
+    "spp300_05": {
+      "solvus": {
+        "snv": {
+          "tp": 41,
+          "fp": 0,
+          "fn": 49,
+          "precision": 1.0,
+          "recall": 0.45556,
+          "f1": 0.62595
+        },
+        "indel": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 3,
+          "precision": 1.0,
+          "recall": 0.25,
+          "f1": 0.4
+        },
+        "wall_sec_8t": 34.071
+      },
+      "lofreq": {
+        "snv": {
+          "tp": 33,
+          "fp": 1,
+          "fn": 57,
+          "precision": 0.97059,
+          "recall": 0.36667,
+          "f1": 0.53226
+        },
+        "indel": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 4,
+          "precision": 1.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "wall_sec": 467.74,
+        "hardware": "CPU (4 threads)"
+      },
+      "mutect2_note": "Timed out after 1200 s on CPU (2 threads) at 300x depth."
+    },
+    "giab_20": {
+      "solvus": {
+        "snv": {
+          "tp": 1081,
+          "fp": 1,
+          "fn": 1812,
+          "precision": 0.99908,
+          "recall": 0.37366,
+          "f1": 0.5439
+        },
+        "indel": {
+          "tp": 46,
+          "fp": 1,
+          "fn": 408,
+          "precision": 0.97872,
+          "recall": 0.10132,
+          "f1": 0.18363
+        },
+        "wall_sec_8t": 4.013
+      },
+      "mutect2": {
+        "snv": {
+          "tp": 1792,
+          "fp": 35,
+          "fn": 1101,
+          "precision": 0.98084,
+          "recall": 0.61943,
+          "f1": 0.75932
+        },
+        "indel": {
+          "tp": 76,
+          "fp": 11,
+          "fn": 378,
+          "precision": 0.87356,
+          "recall": 0.1674,
+          "f1": 0.28096
+        },
+        "wall_sec": 170.28,
+        "hardware": "CPU (2 threads)"
+      },
+      "lofreq": {
+        "snv": {
+          "tp": 419,
+          "fp": 0,
+          "fn": 2474,
+          "precision": 1.0,
+          "recall": 0.14483,
+          "f1": 0.25302
+        },
+        "indel": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 454,
+          "precision": 1.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "wall_sec": 76.88,
+        "hardware": "CPU (4 threads)"
+      },
+      "varscan2": {
+        "snv": {
+          "tp": 154,
+          "fp": 1,
+          "fn": 2739,
+          "precision": 0.99355,
+          "recall": 0.05323,
+          "f1": 0.10105
+        },
+        "indel": {
+          "tp": 9,
+          "fp": 1,
+          "fn": 445,
+          "precision": 0.9,
+          "recall": 0.01982,
+          "f1": 0.03879
+        },
+        "wall_sec": 151.34,
+        "hardware": "CPU (1 thread)"
+      }
+    },
+    "giab_10": {
+      "solvus": {
+        "snv": {
+          "tp": 283,
+          "fp": 1,
+          "fn": 2610,
+          "precision": 0.99648,
+          "recall": 0.09782,
+          "f1": 0.17816
+        },
+        "indel": {
+          "tp": 12,
+          "fp": 1,
+          "fn": 442,
+          "precision": 0.92308,
+          "recall": 0.02643,
+          "f1": 0.05139
+        },
+        "wall_sec_8t": 3.043
+      },
+      "mutect2": {
+        "snv": {
+          "tp": 840,
+          "fp": 31,
+          "fn": 2053,
+          "precision": 0.96441,
+          "recall": 0.29036,
+          "f1": 0.44633
+        },
+        "indel": {
+          "tp": 22,
+          "fp": 2,
+          "fn": 432,
+          "precision": 0.91667,
+          "recall": 0.04846,
+          "f1": 0.09205
+        },
+        "wall_sec": 159.69,
+        "hardware": "CPU (2 threads)"
+      },
+      "lofreq": {
+        "snv": {
+          "tp": 75,
+          "fp": 1,
+          "fn": 2818,
+          "precision": 0.98684,
+          "recall": 0.02592,
+          "f1": 0.05052
+        },
+        "indel": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 454,
+          "precision": 1.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "wall_sec": 75.89,
+        "hardware": "CPU (4 threads)"
+      },
+      "varscan2": {
+        "snv": {
+          "tp": 12,
+          "fp": 1,
+          "fn": 2881,
+          "precision": 0.92308,
+          "recall": 0.00415,
+          "f1": 0.00826
+        },
+        "indel": {
+          "tp": 0,
+          "fp": 1,
+          "fn": 454,
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "wall_sec": 151.53,
+        "hardware": "CPU (1 thread)"
+      }
+    },
+    "giab_05": {
+      "solvus": {
+        "snv": {
+          "tp": 29,
+          "fp": 1,
+          "fn": 2864,
+          "precision": 0.96667,
+          "recall": 0.01002,
+          "f1": 0.01984
+        },
+        "indel": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 453,
+          "precision": 1.0,
+          "recall": 0.0022,
+          "f1": 0.0044
+        },
+        "wall_sec_8t": 2.71
+      },
+      "mutect2": {
+        "snv": {
+          "tp": 199,
+          "fp": 15,
+          "fn": 2694,
+          "precision": 0.92991,
+          "recall": 0.06879,
+          "f1": 0.1281
+        },
+        "indel": {
+          "tp": 4,
+          "fp": 1,
+          "fn": 450,
+          "precision": 0.8,
+          "recall": 0.00881,
+          "f1": 0.01743
+        },
+        "wall_sec": 155.81,
+        "hardware": "CPU (2 threads)"
+      },
+      "lofreq": {
+        "snv": {
+          "tp": 9,
+          "fp": 0,
+          "fn": 2884,
+          "precision": 1.0,
+          "recall": 0.00311,
+          "f1": 0.0062
+        },
+        "indel": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 454,
+          "precision": 1.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "wall_sec": 75.5,
+        "hardware": "CPU (4 threads)"
+      },
+      "varscan2": {
+        "snv": {
+          "tp": 1,
+          "fp": 3,
+          "fn": 2892,
+          "precision": 0.25,
+          "recall": 0.00035,
+          "f1": 0.00069
+        },
+        "indel": {
+          "tp": 0,
+          "fp": 1,
+          "fn": 454,
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "wall_sec": 150.14,
+        "hardware": "CPU (1 thread)"
+      }
+    }
+  },
+  "dev_nulls": {
+    "fd_chr20_null_10m": {
+      "solvus": {
+        "snv_fp": 0,
+        "snv_fp_per_mb": 0.0,
+        "indel_fp": 0,
+        "purity": 0.0,
+        "ploidy": 2.0,
+        "wall_sec_8t": 3.062,
+        "wall_sec_4t": 4.864
+      },
+      "mutect2": {
+        "snv_fp": 1,
+        "snv_fp_per_mb": 0.101,
+        "indel_fp": 1,
+        "wall_sec": 200.26,
+        "hardware": "CPU (4 threads)"
+      },
+      "lofreq": {
+        "snv_fp": 5,
+        "snv_fp_per_mb": 0.505,
+        "indel_fp": 0,
+        "wall_sec": 101.66,
+        "hardware": "CPU (4 threads)"
+      },
+      "varscan2": {
+        "snv_fp": 5,
+        "snv_fp_per_mb": 0.505,
+        "indel_fp": 2,
+        "wall_sec": 179.34,
+        "hardware": "CPU (1 thread)"
+      }
+    },
+    "ffpe24_null": {
+      "solvus": {
+        "snv_fp": 6,
+        "snv_fp_per_mb": 0.404,
+        "indel_fp": 0,
+        "purity": 0.0,
+        "ploidy": 2.0,
+        "wall_sec_8t": 5.629,
+        "wall_sec_4t": 10.207
+      },
+      "mutect2": {
+        "snv_fp": 36,
+        "snv_fp_per_mb": 2.424,
+        "indel_fp": 26,
+        "wall_sec": 483.46,
+        "hardware": "CPU (4 threads)"
+      },
+      "lofreq": {
+        "snv_fp": 37,
+        "snv_fp_per_mb": 2.491,
+        "indel_fp": 0,
+        "wall_sec": 222.08,
+        "hardware": "CPU (4 threads)"
+      },
+      "varscan2": {
+        "snv_fp": 12,
+        "snv_fp_per_mb": 0.808,
+        "indel_fp": 7,
+        "wall_sec": 286.36,
+        "hardware": "CPU (1 thread)"
+      }
+    },
+    "giab_null": {
+      "solvus": {
+        "snv_fp": 1,
+        "snv_fp_per_mb": 0.103,
+        "indel_fp": 0,
+        "purity": 0.0,
+        "ploidy": 2.0,
+        "wall_sec_8t": 2.434
+      },
+      "mutect2": {
+        "snv_fp": 0,
+        "snv_fp_per_mb": 0.0,
+        "indel_fp": 0,
+        "wall_sec": 61.61,
+        "hardware": "CPU (2 threads)"
+      },
+      "lofreq": {
+        "snv_fp": 0,
+        "snv_fp_per_mb": 0.0,
+        "indel_fp": 0,
+        "wall_sec": 74.97,
+        "hardware": "CPU (4 threads)"
+      },
+      "varscan2": {
+        "snv_fp": 2,
+        "snv_fp_per_mb": 0.206,
+        "indel_fp": 1,
+        "wall_sec": 151.93,
+        "hardware": "CPU (1 thread)"
+      }
+    }
+  },
+  "blind_snv_indel_15m": {
+    "blind_il_chr22_15m": {
+      "solvus": {
+        "snv": {
+          "tp": 297,
+          "fp": 6,
+          "fn": 24,
+          "precision": 0.9802,
+          "recall": 0.92523,
+          "f1": 0.95192
+        },
+        "indel": {
+          "tp": 13,
+          "fp": 2,
+          "fn": 3,
+          "precision": 0.86667,
+          "recall": 0.8125,
+          "f1": 0.83871
+        },
+        "wall_sec_4t": 21.96,
+        "hardware": "CPU (4 threads)"
+      },
+      "mutect2": {
+        "snv": {
+          "tp": 288,
+          "fp": 6,
+          "fn": 33,
+          "precision": 0.97959,
+          "recall": 0.8972,
+          "f1": 0.93659
+        },
+        "indel": {
+          "tp": 14,
+          "fp": 12,
+          "fn": 2,
+          "precision": 0.53846,
+          "recall": 0.875,
+          "f1": 0.66667
+        },
+        "wall_sec_4t": 730.96,
+        "hardware": "CPU (4 threads)"
+      },
+      "lofreq": {
+        "snv": {
+          "tp": 287,
+          "fp": 8,
+          "fn": 34,
+          "precision": 0.97288,
+          "recall": 0.89408,
+          "f1": 0.93182
+        },
+        "indel": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 16,
+          "precision": 1.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "wall_sec_4t": 333.56,
+        "hardware": "CPU (4 threads)"
+      }
+    },
+    "blind_ffpe24_il": {
+      "solvus": {
+        "snv": {
+          "tp": 239,
+          "fp": 33,
+          "fn": 82,
+          "precision": 0.87868,
+          "recall": 0.74455,
+          "f1": 0.80607
+        },
+        "indel": {
+          "tp": 12,
+          "fp": 5,
+          "fn": 4,
+          "precision": 0.70588,
+          "recall": 0.75,
+          "f1": 0.72727
+        },
+        "wall_sec_4t": 17.415,
+        "hardware": "CPU (4 threads)"
+      },
+      "mutect2": {
+        "snv": {
+          "tp": 199,
+          "fp": 27,
+          "fn": 122,
+          "precision": 0.88053,
+          "recall": 0.61994,
+          "f1": 0.72761
+        },
+        "indel": {
+          "tp": 10,
+          "fp": 22,
+          "fn": 6,
+          "precision": 0.3125,
+          "recall": 0.625,
+          "f1": 0.41667
+        },
+        "wall_sec_4t": 735.1,
+        "hardware": "CPU (4 threads)"
+      },
+      "lofreq": {
+        "snv": {
+          "tp": 144,
+          "fp": 30,
+          "fn": 177,
+          "precision": 0.82759,
+          "recall": 0.4486,
+          "f1": 0.58182
+        },
+        "indel": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 16,
+          "precision": 1.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "wall_sec_4t": 277.73,
+        "hardware": "CPU (4 threads)"
+      }
+    },
+    "blind_spp80_10": {
+      "solvus": {
+        "snv": {
+          "tp": 157,
+          "fp": 3,
+          "fn": 164,
+          "precision": 0.98125,
+          "recall": 0.4891,
+          "f1": 0.65281
+        },
+        "indel": {
+          "tp": 4,
+          "fp": 0,
+          "fn": 12,
+          "precision": 1.0,
+          "recall": 0.25,
+          "f1": 0.4
+        },
+        "wall_sec_4t": 15.055,
+        "hardware": "CPU (4 threads)"
+      },
+      "mutect2": {
+        "snv": {
+          "tp": 145,
+          "fp": 5,
+          "fn": 176,
+          "precision": 0.96667,
+          "recall": 0.45171,
+          "f1": 0.61571
+        },
+        "indel": {
+          "tp": 6,
+          "fp": 3,
+          "fn": 10,
+          "precision": 0.66667,
+          "recall": 0.375,
+          "f1": 0.48
+        },
+        "wall_sec_4t": 686.28,
+        "hardware": "CPU (4 threads)"
+      },
+      "lofreq": {
+        "snv": {
+          "tp": 160,
+          "fp": 6,
+          "fn": 161,
+          "precision": 0.96386,
+          "recall": 0.49844,
+          "f1": 0.65708
+        },
+        "indel": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 16,
+          "precision": 1.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "wall_sec_4t": 251.67,
+        "hardware": "CPU (4 threads)"
+      }
+    },
+    "blind_spp80_05": {
+      "solvus": {
+        "snv": {
+          "tp": 62,
+          "fp": 0,
+          "fn": 259,
+          "precision": 1.0,
+          "recall": 0.19315,
+          "f1": 0.32376
+        },
+        "indel": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 15,
+          "precision": 1.0,
+          "recall": 0.0625,
+          "f1": 0.11765
+        },
+        "wall_sec_4t": 14.672,
+        "hardware": "CPU (4 threads)"
+      },
+      "mutect2": {
+        "snv": {
+          "tp": 81,
+          "fp": 3,
+          "fn": 240,
+          "precision": 0.96429,
+          "recall": 0.25234,
+          "f1": 0.4
+        },
+        "indel": {
+          "tp": 1,
+          "fp": 1,
+          "fn": 15,
+          "precision": 0.5,
+          "recall": 0.0625,
+          "f1": 0.11111
+        },
+        "wall_sec_4t": 635.59,
+        "hardware": "CPU (4 threads)"
+      },
+      "lofreq": {
+        "snv": {
+          "tp": 76,
+          "fp": 10,
+          "fn": 245,
+          "precision": 0.88372,
+          "recall": 0.23676,
+          "f1": 0.37346
+        },
+        "indel": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 16,
+          "precision": 1.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "wall_sec_4t": 234.94,
+        "hardware": "CPU (4 threads)"
+      }
+    }
+  },
+  "blind_nulls": {
+    "blind_il_chr22_null_15m": {
+      "solvus": {
+        "snv_fp": 7,
+        "snv_fp_per_mb": 0.491,
+        "indel_fp": 1,
+        "purity": 0.0,
+        "ploidy": 2.0,
+        "wall_sec_4t": 10.154
+      },
+      "mutect2": {
+        "snv_fp": 10,
+        "snv_fp_per_mb": 0.701,
+        "indel_fp": 8,
+        "wall_sec_4t": 443.76
+      },
+      "lofreq": {
+        "snv_fp": 11,
+        "snv_fp_per_mb": 0.771,
+        "indel_fp": 0,
+        "wall_sec_4t": 191.4
+      }
+    },
+    "blind_ffpe24_il_null": {
+      "solvus": {
+        "snv_fp": 15,
+        "snv_fp_per_mb": 1.051,
+        "indel_fp": 0,
+        "purity": 0.0,
+        "ploidy": 2.0,
+        "wall_sec_4t": 10.305
+      },
+      "mutect2": {
+        "snv_fp": 95,
+        "snv_fp_per_mb": 6.658,
+        "indel_fp": 14,
+        "wall_sec_4t": 482.02
+      },
+      "lofreq": {
+        "snv_fp": 61,
+        "snv_fp_per_mb": 4.275,
+        "indel_fp": 0,
+        "wall_sec_4t": 181.77
+      }
+    },
+    "blind_il_chr22_null_full": {
+      "solvus": {
+        "snv_fp": 12,
+        "snv_fp_per_mb": 0.36,
+        "indel_fp": 1,
+        "purity": 0.0,
+        "ploidy": 2.0,
+        "wall_sec_16t": 10.925
+      }
+    },
+    "blind_hg002_chr22_null": {
+      "solvus": {
+        "snv_fp": 3,
+        "indel_fp": 0,
+        "hc_mb": 8.199,
+        "snv_fp_per_mb": 0.366,
+        "purity": 0.0,
+        "ploidy": 2.0,
+        "wall_sec": 3.153
+      }
+    }
+  },
+  "blind_full_chr22": {
+    "snv": {
+      "tp": 571,
+      "fp": 29,
+      "fn": 56,
+      "precision": 0.95167,
+      "recall": 0.91069,
+      "f1": 0.93073
+    },
+    "indel": {
+      "tp": 25,
+      "fp": 4,
+      "fn": 3,
+      "precision": 0.86207,
+      "recall": 0.89286,
+      "f1": 0.87719
+    },
+    "wall_sec_16t": 24.859
+  },
+  "dev_full_chr20": {
+    "snv": {
+      "tp": 942,
+      "fp": 9,
+      "fn": 164,
+      "precision": 0.99054,
+      "recall": 0.85172,
+      "f1": 0.9159
+    },
+    "indel": {
+      "tp": 36,
+      "fp": 9,
+      "fn": 5,
+      "precision": 0.8,
+      "recall": 0.87805,
+      "f1": 0.83721
+    },
+    "wall_sec_16t": 21.976,
+    "null_snv_fp": 5,
+    "null_snv_fp_per_mb": 0.083,
+    "null_indel_fp": 1,
+    "null_purity": 0.0,
+    "null_ploidy": 2.0,
+    "null_wall_sec_16t": 16.698
+  },
+  "traps": {
+    "solvus": {
+      "trap_fp": 0,
+      "trap_total": 30,
+      "bg_fp": 0,
+      "true_snv": 30,
+      "true_snv_total": 30,
+      "true_indel": 10,
+      "true_indel_total": 10,
+      "true_tin": 5,
+      "true_tin_total": 5,
+      "wall_sec_4t": 0.349
+    },
+    "mutect2": {
+      "trap_fp": 1,
+      "true_snv": "29/30",
+      "true_indel": "10/10",
+      "true_tin": "5/5",
+      "wall_sec_4t": 16.79
+    },
+    "lofreq": {
+      "trap_fp": 23,
+      "true_snv": "30/30",
+      "true_indel": "0/10",
+      "true_tin": "0/5",
+      "wall_sec_4t": 2.86
+    },
+    "varscan2": {
+      "trap_fp": 6,
+      "true_snv": "16/30",
+      "true_indel": "9/10",
+      "true_tin": "5/5",
+      "wall_sec_1t": 8.5
+    }
+  },
+  "ctdna_2000x": {
+    "solvus": {
+      "prf": {
+        "tp": 48,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "ss_trap_fp": 0,
+      "null_fp": 0,
+      "by_vaf": {
+        "0.05": 8,
+        "0.02": 10,
+        "0.01": 15,
+        "0.005": 15
+      },
+      "wall_sec_4t": 0.493
+    },
+    "mutect2": {
+      "prf": {
+        "tp": 16,
+        "fp": 0,
+        "fn": 32,
+        "precision": 1.0,
+        "recall": 0.33333,
+        "f1": 0.5
+      },
+      "ss_trap_fp": 0,
+      "null_fp": 0,
+      "wall_sec_4t": 15.84
+    },
+    "lofreq": {
+      "prf": {
+        "tp": 28,
+        "fp": 0,
+        "fn": 20,
+        "precision": 1.0,
+        "recall": 0.58333,
+        "f1": 0.73684
+      },
+      "ss_trap_fp": 0,
+      "null_fp": 26,
+      "wall_sec_4t": 5.57
+    }
+  },
+  "panels_22autosome": {
+    "panel_100": {
+      "truth": {
+        "split": "dev",
+        "true_fdna": 1.0,
+        "true_rho_est": 1.0,
+        "ref_ploidy_ascat": 3.007,
+        "ref_wgd": true
+      },
+      "solvus": {
+        "purity": 0.99495,
+        "dna_fraction": 0.99657,
+        "ploidy": 2.95,
+        "is_wgd": true,
+        "n_clones": 1,
+        "wall_sec_16t": 9.22,
+        "ascat_concordance": {
+          "exact_as": 0.7419,
+          "exact_tcn": 0.7581,
+          "within1_tcn": 0.9355,
+          "loh_f1": 0.9697
+        }
+      },
+      "facets": {
+        "purity": 0.97121,
+        "dna_fraction": 0.98774,
+        "ploidy": 4.77475,
+        "wall_sec_1t": 57.98
+      }
+    },
+    "panel_50": {
+      "truth": {
+        "split": "dev",
+        "true_fdna": 0.5,
+        "true_rho_est": 0.399,
+        "ref_ploidy_ascat": 3.007,
+        "ref_wgd": true
+      },
+      "solvus": {
+        "purity": 0.41012,
+        "dna_fraction": 0.49325,
+        "ploidy": 2.8,
+        "is_wgd": true,
+        "n_clones": 1,
+        "wall_sec_16t": 9.066,
+        "ascat_concordance": {
+          "exact_as": 0.7903,
+          "exact_tcn": 0.8065,
+          "within1_tcn": 0.9677,
+          "loh_f1": 0.9851
+        }
+      },
+      "facets": {
+        "purity": 0.40735,
+        "dna_fraction": 0.4952,
+        "ploidy": 2.85445,
+        "wall_sec_1t": 57.27
+      }
+    },
+    "panel_20": {
+      "truth": {
+        "split": "dev",
+        "true_fdna": 0.2,
+        "true_rho_est": 0.143,
+        "ref_ploidy_ascat": 3.007,
+        "ref_wgd": true
+      },
+      "solvus": {
+        "purity": 0.17647,
+        "dna_fraction": 0.33015,
+        "ploidy": 4.6,
+        "is_wgd": true,
+        "n_clones": 1,
+        "wall_sec_16t": 8.457,
+        "ascat_concordance": {
+          "exact_as": 0.0,
+          "exact_tcn": 0.0323,
+          "within1_tcn": 0.3548,
+          "loh_f1": 0.0
+        }
+      },
+      "facets": {
+        "purity": 0.35546,
+        "dna_fraction": 0.44806,
+        "ploidy": 2.94397,
+        "wall_sec_1t": 53.39
+      }
+    },
+    "panel_null": {
+      "truth": {
+        "split": "dev",
+        "true_fdna": 0.0,
+        "true_rho_est": 0.0,
+        "ref_ploidy_ascat": 2.0,
+        "ref_wgd": false
+      },
+      "solvus": {
+        "purity": 0.0,
+        "dna_fraction": 0.0,
+        "ploidy": 2.0,
+        "is_wgd": false,
+        "n_clones": 1,
+        "wall_sec_16t": 9.188
+      },
+      "facets": {
+        "purity": 0.0,
+        "dna_fraction": 0.0,
+        "ploidy": 2.0,
+        "wall_sec_1t": 77.42
+      }
+    },
+    "blind_panel_75": {
+      "truth": {
+        "split": "blind",
+        "true_fdna": 0.75,
+        "true_rho_est": 0.666,
+        "ref_ploidy_ascat": 3.007,
+        "ref_wgd": true
+      },
+      "solvus": {
+        "purity": 0.67999,
+        "dna_fraction": 0.74954,
+        "ploidy": 2.81667,
+        "is_wgd": true,
+        "n_clones": 1,
+        "wall_sec_16t": 8.991,
+        "ascat_concordance": {
+          "exact_as": 0.7581,
+          "exact_tcn": 0.7742,
+          "within1_tcn": 0.9516,
+          "loh_f1": 0.9697
+        }
+      },
+      "facets": {
+        "purity": 0.94939,
+        "dna_fraction": 0.98619,
+        "ploidy": 7.61418,
+        "wall_sec_1t": 54.0
+      }
+    },
+    "blind_panel_10": {
+      "truth": {
+        "split": "blind",
+        "true_fdna": 0.1,
+        "true_rho_est": 0.069,
+        "ref_ploidy_ascat": 3.007,
+        "ref_wgd": true
+      },
+      "solvus": {
+        "purity": 0.0,
+        "dna_fraction": 0.0,
+        "ploidy": 2.0,
+        "is_wgd": false,
+        "n_clones": 1,
+        "wall_sec_16t": 8.187,
+        "ascat_concordance": {
+          "exact_as": 0.0645,
+          "exact_tcn": 0.4194,
+          "within1_tcn": 0.6774,
+          "loh_f1": 0.0
+        }
+      },
+      "facets": {
+        "purity": 0.22511,
+        "dna_fraction": 0.22878,
+        "ploidy": 2.04233,
+        "wall_sec_1t": 53.27
+      }
+    },
+    "blind_panel_05": {
+      "truth": {
+        "split": "blind",
+        "true_fdna": 0.05,
+        "true_rho_est": 0.034,
+        "ref_ploidy_ascat": 3.007,
+        "ref_wgd": true
+      },
+      "solvus": {
+        "purity": 0.0,
+        "dna_fraction": 0.0,
+        "ploidy": 2.0,
+        "is_wgd": false,
+        "n_clones": 1,
+        "wall_sec_16t": 7.878,
+        "ascat_concordance": {
+          "exact_as": 0.0645,
+          "exact_tcn": 0.4194,
+          "within1_tcn": 0.6774,
+          "loh_f1": 0.0
+        }
+      },
+      "facets": {
+        "purity": 0.0,
+        "dna_fraction": 0.0,
+        "ploidy": 2.0,
+        "wall_sec_1t": 49.31
+      }
+    },
+    "blind_panel_il": {
+      "truth": {
+        "split": "blind",
+        "true_fdna": 1.0,
+        "true_rho_est": 1.0,
+        "ref_ploidy_ascat": 3.007,
+        "ref_wgd": true
+      },
+      "solvus": {
+        "purity": 0.99005,
+        "dna_fraction": 0.99334,
+        "ploidy": 3.0,
+        "is_wgd": true,
+        "n_clones": 2,
+        "wall_sec_16t": 25.594,
+        "ascat_concordance": {
+          "exact_as": 0.7419,
+          "exact_tcn": 0.7581,
+          "within1_tcn": 0.9194,
+          "loh_f1": 0.9697
+        }
+      },
+      "facets": {
+        "purity": 0.94535,
+        "dna_fraction": 0.96042,
+        "ploidy": 2.80542,
+        "wall_sec_1t": 127.93
+      }
+    }
+  },
+  "ploidy_synthetic": {
+    "dev": {
+      "purity_mae_phased": 0.0001,
+      "purity_mae_unphased": 0.0094,
+      "ploidy_mae": 0.0,
+      "wgd_acc": 1.0,
+      "k_acc": 1.0
+    },
+    "dev_rows": [
+      {
+        "name": "diploid_null",
+        "true_purity": 0.0,
+        "pred_purity_ph": 0.0,
+        "pred_purity_un": 0.0,
+        "true_ploidy": 2.0,
+        "pred_ploidy_ph": 2.0,
+        "true_wgd": false,
+        "pred_wgd_ph": false,
+        "wgd_post": 0.0,
+        "true_k": 1,
+        "pred_k": 1,
+        "converged": true
+      },
+      {
+        "name": "dip_p50_k1",
+        "true_purity": 0.5,
+        "pred_purity_ph": 0.5,
+        "pred_purity_un": 0.5,
+        "true_ploidy": 2.0455,
+        "pred_ploidy_ph": 2.0455,
+        "true_wgd": false,
+        "pred_wgd_ph": false,
+        "wgd_post": 0.0,
+        "true_k": 1,
+        "pred_k": 1,
+        "converged": true
+      },
+      {
+        "name": "dip_p25_k2",
+        "true_purity": 0.25,
+        "pred_purity_ph": 0.25,
+        "pred_purity_un": 0.25,
+        "true_ploidy": 2.0455,
+        "pred_ploidy_ph": 2.0455,
+        "true_wgd": false,
+        "pred_wgd_ph": false,
+        "wgd_post": 0.0,
+        "true_k": 2,
+        "pred_k": 2,
+        "converged": true
+      },
+      {
+        "name": "wgd_twin_p50_k1",
+        "true_purity": 0.5,
+        "pred_purity_ph": 0.5,
+        "pred_purity_un": 0.5,
+        "true_ploidy": 4.0909,
+        "pred_ploidy_ph": 4.0909,
+        "true_wgd": true,
+        "pred_wgd_ph": true,
+        "wgd_post": 0.897,
+        "true_k": 1,
+        "pred_k": 1,
+        "converged": true
+      },
+      {
+        "name": "wgd_twin_p25_k2",
+        "true_purity": 0.25,
+        "pred_purity_ph": 0.25,
+        "pred_purity_un": 0.25,
+        "true_ploidy": 4.0909,
+        "pred_ploidy_ph": 4.0909,
+        "true_wgd": true,
+        "pred_wgd_ph": true,
+        "wgd_post": 1.0,
+        "true_k": 2,
+        "pred_k": 2,
+        "converged": true
+      },
+      {
+        "name": "wgd_trip_p60_k2",
+        "true_purity": 0.6,
+        "pred_purity_ph": 0.6,
+        "pred_purity_un": 0.6,
+        "true_ploidy": 2.9545,
+        "pred_ploidy_ph": 2.9545,
+        "true_wgd": true,
+        "pred_wgd_ph": true,
+        "wgd_post": 1.0,
+        "true_k": 2,
+        "pred_k": 2,
+        "converged": true
+      },
+      {
+        "name": "dip_p12_lowpur",
+        "true_purity": 0.12,
+        "pred_purity_ph": 0.12,
+        "pred_purity_un": 0.1164,
+        "true_ploidy": 2.0455,
+        "pred_ploidy_ph": 2.0455,
+        "true_wgd": false,
+        "pred_wgd_ph": false,
+        "wgd_post": 0.0,
+        "true_k": 1,
+        "pred_k": 1,
+        "converged": true
+      },
+      {
+        "name": "dip_p08_lowpur",
+        "true_purity": 0.08,
+        "pred_purity_ph": 0.08,
+        "pred_purity_un": 0.0,
+        "true_ploidy": 2.0455,
+        "pred_ploidy_ph": 2.0455,
+        "true_wgd": false,
+        "pred_wgd_ph": false,
+        "wgd_post": 0.0,
+        "true_k": 1,
+        "pred_k": 1,
+        "converged": true
+      },
+      {
+        "name": "clones_k3_p70",
+        "true_purity": 0.7,
+        "pred_purity_ph": 0.7013,
+        "pred_purity_un": 0.7013,
+        "true_ploidy": 2.0455,
+        "pred_ploidy_ph": 2.0455,
+        "true_wgd": false,
+        "pred_wgd_ph": false,
+        "wgd_post": 0.0,
+        "true_k": 3,
+        "pred_k": 3,
+        "converged": true
+      }
+    ],
+    "blind": {
+      "purity_mae_phased": 0.0,
+      "purity_mae_unphased": 0.0,
+      "ploidy_mae": 0.0,
+      "wgd_acc": 1.0,
+      "k_acc": 1.0
+    },
+    "blind_rows": [
+      {
+        "name": "blind_null_2",
+        "true_purity": 0.0,
+        "pred_purity_ph": 0.0,
+        "pred_purity_un": 0.0,
+        "true_ploidy": 2.0,
+        "pred_ploidy_ph": 2.0,
+        "true_wgd": false,
+        "pred_wgd_ph": false,
+        "wgd_post": 0.0,
+        "true_k": 1,
+        "pred_k": 1,
+        "converged": true
+      },
+      {
+        "name": "blind_wgd_twin_p35_k1",
+        "true_purity": 0.35,
+        "pred_purity_ph": 0.35,
+        "pred_purity_un": 0.35,
+        "true_ploidy": 4.0909,
+        "pred_ploidy_ph": 4.0909,
+        "true_wgd": true,
+        "pred_wgd_ph": true,
+        "wgd_post": 0.5942,
+        "true_k": 1,
+        "pred_k": 1,
+        "converged": true
+      },
+      {
+        "name": "blind_dip_p35_k1",
+        "true_purity": 0.35,
+        "pred_purity_ph": 0.35,
+        "pred_purity_un": 0.35,
+        "true_ploidy": 2.0455,
+        "pred_ploidy_ph": 2.0455,
+        "true_wgd": false,
+        "pred_wgd_ph": false,
+        "wgd_post": 0.0,
+        "true_k": 1,
+        "pred_k": 1,
+        "converged": true
+      },
+      {
+        "name": "blind_wgd_trip_p15_k1",
+        "true_purity": 0.15,
+        "pred_purity_ph": 0.15,
+        "pred_purity_un": 0.15,
+        "true_ploidy": 2.9545,
+        "pred_ploidy_ph": 2.9545,
+        "true_wgd": true,
+        "pred_wgd_ph": true,
+        "wgd_post": 1.0,
+        "true_k": 1,
+        "pred_k": 1,
+        "converged": true
+      },
+      {
+        "name": "blind_clones_k3_wgd_p65",
+        "true_purity": 0.65,
+        "pred_purity_ph": 0.65,
+        "pred_purity_un": 0.65,
+        "true_ploidy": 2.9545,
+        "pred_ploidy_ph": 2.9545,
+        "true_wgd": true,
+        "pred_wgd_ph": true,
+        "wgd_post": 1.0,
+        "true_k": 3,
+        "pred_k": 3,
+        "converged": true
+      }
+    ]
+  },
+  "sccnv": {
+    "solvus": {
+      "pbmc3k_random_null_calls": 0,
+      "pbmc3k_xlin_null_calls": 0,
+      "pbmc3k_semisyn_allele": {
+        "tp": 4,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "pbmc3k_semisyn_expr_only": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.75,
+        "f1": 0.85714
+      },
+      "pbmc3k_semisyn_cnloh_recovered": true,
+      "pbmc3k_cell_fpr_diploid": 0.0,
+      "pbmc3k_cell_tpr_aneuploid": 1.0,
+      "blind_purified_pbmc_random_null": {
+        "n_cells": 4000,
+        "n_genes": 5852,
+        "n_calls": 0,
+        "frac_non_int": 0.0
+      },
+      "blind_purified_pbmc_xlin_null": {
+        "n_ref_cd4t": 22426,
+        "n_query_b_mono": 12697,
+        "n_genes": 7089,
+        "n_calls": 0,
+        "calls": []
+      }
+    },
+    "rolling_mean_101gene_baseline": {
+      "note": "Published-style 101-gene rolling mean log2(CPM+1) baseline (|rm|>0.10); not full JAGS inferCNV.",
+      "pbmc3k_random_null_calls": 0,
+      "pbmc3k_xlin_null_calls": 2,
+      "pbmc3k_xlin_null_chroms": [
+        "chr1",
+        "chr6"
+      ],
+      "pbmc3k_semisyn_calls": 0
+    }
+  },
+  "scaling_cpu": {
+    "fd_chr20_10m_1t": 16.6,
+    "fd_chr20_10m_4t": 4.801,
+    "fd_chr20_10m_8t": 2.996,
+    "fd_chr20_10m_16t": 2.57
+  }
+}

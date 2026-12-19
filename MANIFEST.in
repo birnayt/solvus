@@ -1,0 +1,4 @@
+include LICENSE README.md CITATION.cff CHANGELOG.md METHOD.md CLAIM.md pyproject.toml setup.py
+include figures/*.png benchmarks/numbers.json
+recursive-include src/solvus_core *.hpp *.cpp
+recursive-include python/solvus *.py

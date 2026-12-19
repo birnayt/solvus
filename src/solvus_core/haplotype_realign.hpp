@@ -1,0 +1,197 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace solvus {
+
+// Precomputed Phred base-quality match / mismatch log-likelihood tables (Q in [0, 63]).
+struct PhredTable {
+    std::array<float, 64> match{};
+    std::array<float, 64> mismatch{};
+
+    PhredTable() {
+        for (int q = 0; q < 64; ++q) {
+            const int qc = std::clamp(q, 2, 50);
+            const double e = std::pow(10.0, -static_cast<double>(qc) / 10.0);
+            match[static_cast<size_t>(q)] = static_cast<float>(std::log1p(-e));
+            mismatch[static_cast<size_t>(q)] = static_cast<float>(std::log(e / 3.0));
+        }
+    }
+};
+
+inline const PhredTable& phred_table() noexcept {
+    static const PhredTable tbl;
+    return tbl;
+}
+
+inline uint8_t encode_base(char c) noexcept {
+    switch (c) {
+        case 'A': case 'a': return 0;
+        case 'C': case 'c': return 1;
+        case 'G': case 'g': return 2;
+        case 'T': case 't': return 3;
+        default: return 4;
+    }
+}
+
+inline char decode_base(uint8_t b) noexcept {
+    static constexpr char kMap[5] = {'A', 'C', 'G', 'T', 'N'};
+    return kMap[b < 4 ? b : 4];
+}
+
+// Compute homopolymer run length at each haplotype position (for locally adjusted gap-extend).
+inline std::vector<uint8_t> homopolymer_runs(const std::string& hap) {
+    const size_t n = hap.size();
+    std::vector<uint8_t> run(n, 1);
+    size_t i = 0;
+    while (i < n) {
+        size_t j = i + 1;
+        while (j < n && hap[j] == hap[i]) ++j;
+        const uint8_t len = static_cast<uint8_t>(std::min<size_t>(255, j - i));
+        for (size_t k = i; k < j; ++k) run[k] = len;
+        i = j;
+    }
+    return run;
+}
+
+// Fast banded semi-global affine-gap Phred-weighted alignment (Pair-HMM Viterbi):
+// Free leading/trailing gaps in haplotype H, full alignment of read R (encoded 0..4).
+// center_offset = expected start index of R[0] in H.
+// Reusable scratch buffers avoid heap allocations in the inner loop.
+struct RealignScratch {
+    std::vector<float> M_prev, M_curr, I_prev, I_curr, D_prev, D_curr;
+};
+
+inline float align_read_to_hap(
+    const uint8_t* read_seq,
+    const uint8_t* read_qual,
+    int rlen,
+    const uint8_t* hap_seq,
+    const uint8_t* hap_hp,
+    int hlen,
+    int center_offset,
+    int band_half,
+    float gap_open,
+    float gap_ext,
+    RealignScratch& sc
+) noexcept {
+    if (rlen <= 0 || hlen <= 0) return 0.0f;
+    const float kNeg = -1e18f;
+    const int width = 2 * band_half + 1;
+    const size_t wsz = static_cast<size_t>(width + 2);
+    if (sc.M_prev.size() < wsz) {
+        sc.M_prev.assign(wsz, kNeg);
+        sc.M_curr.assign(wsz, kNeg);
+        sc.I_prev.assign(wsz, kNeg);
+        sc.I_curr.assign(wsz, kNeg);
+        sc.D_prev.assign(wsz, kNeg);
+        sc.D_curr.assign(wsz, kNeg);
+    }
+
+    const auto& pt = phred_table();
+    // Row 0: free start anywhere in H within the band around center_offset
+    for (int d = 0; d < width; ++d) {
+        const int j = center_offset + (d - band_half);
+        sc.M_prev[d] = (j >= 0 && j <= hlen) ? 0.0f : kNeg;
+        sc.I_prev[d] = kNeg;
+        sc.D_prev[d] = kNeg;
+    }
+
+    const float gap_ext_hp = std::max(gap_ext, -0.693f); // gentler extension inside homopolymers >= 4
+    const float n_score = -0.25f;
+
+    for (int i = 1; i <= rlen; ++i) {
+        const uint8_t rb = read_seq[i - 1];
+        const uint8_t rq = std::min<uint8_t>(63, read_qual[i - 1]);
+        const float sm = pt.match[rq];
+        const float sx = pt.mismatch[rq];
+        const int j_base = center_offset + i - band_half;
+
+        for (int d = 0; d < width; ++d) {
+            const int j = j_base + d; // haplotype column (1-based)
+            if (j < 1 || j > hlen) {
+                sc.M_curr[d] = kNeg;
+                sc.I_curr[d] = kNeg;
+                sc.D_curr[d] = kNeg;
+                continue;
+            }
+            const uint8_t hb = hap_seq[j - 1];
+            const float emit = (rb >= 4 || hb >= 4) ? n_score : ((rb == hb) ? sm : sx);
+            const float ge = (hap_hp != nullptr && hap_hp[j - 1] >= 4) ? gap_ext_hp : gap_ext;
+
+            // (i-1, j-1) has same band index d
+            const float from_diag = std::max(sc.M_prev[d], std::max(sc.I_prev[d], sc.D_prev[d]));
+            sc.M_curr[d] = from_diag + emit;
+
+            // Insertion in read: from (i-1, j) -> band index d+1 in prev row
+            float ins = kNeg;
+            if (d + 1 < width) {
+                ins = std::max(sc.M_prev[d + 1] + gap_open, sc.I_prev[d + 1] + ge);
+            }
+            sc.I_curr[d] = ins;
+
+            // Deletion in read: from (i, j-1) -> band index d-1 in curr row
+            float del = kNeg;
+            if (d > 0) {
+                del = std::max(sc.M_curr[d - 1] + gap_open, sc.D_curr[d - 1] + ge);
+            }
+            sc.D_curr[d] = del;
+        }
+        sc.M_prev.swap(sc.M_curr);
+        sc.I_prev.swap(sc.I_curr);
+        sc.D_prev.swap(sc.D_curr);
+    }
+
+    float best = kNeg;
+    for (int d = 0; d < width; ++d) {
+        best = std::max(best, std::max(sc.M_prev[d], std::max(sc.I_prev[d], sc.D_prev[d])));
+    }
+    return best;
+}
+
+// Left-align and normalize (Tan et al. 2015) a variant against ref slice starting at ref_start (0-based).
+// pos0 is 0-based reference coordinate of ref_allele[0].
+inline void normalize_variant(
+    int64_t& pos0,
+    std::string& ref_a,
+    std::string& alt_a,
+    const std::string& ref_slice,
+    int64_t ref_start
+) {
+    if (ref_a.empty() || alt_a.empty()) return;
+    while (true) {
+        bool changed = false;
+        if (ref_a.back() == alt_a.back()) {
+            if (pos0 == ref_start && (ref_a.size() == 1 || alt_a.size() == 1)) break;
+            ref_a.pop_back();
+            alt_a.pop_back();
+            changed = true;
+            if (ref_a.empty() || alt_a.empty()) {
+                if (pos0 > ref_start) {
+                    --pos0;
+                    const char prev = ref_slice[static_cast<size_t>(pos0 - ref_start)];
+                    ref_a.insert(ref_a.begin(), prev);
+                    alt_a.insert(alt_a.begin(), prev);
+                } else {
+                    // Restore to avoid empty allele at contig start
+                    break;
+                }
+            }
+        }
+        if (!changed) break;
+    }
+    while (ref_a.size() > 1 && alt_a.size() > 1 && ref_a.front() == alt_a.front()) {
+        ref_a.erase(ref_a.begin());
+        alt_a.erase(alt_a.begin());
+        ++pos0;
+    }
+}
+
+} // namespace solvus

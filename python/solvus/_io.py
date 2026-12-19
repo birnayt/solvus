@@ -1,0 +1,264 @@
+"""Safe I/O, symlink refusal, atomic replace, input validation, VCF v4.3, and strict JSON."""
+from __future__ import annotations
+
+import gzip
+import json
+import math
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+
+class InputMissingError(FileNotFoundError):
+    """Exit code 2: missing/unreadable input or invalid CLI arguments."""
+
+
+class CorruptInputError(ValueError):
+    """Exit code 3: corrupt or malformed BAM/FASTA/input."""
+
+
+class UnsafeOutputError(ValueError):
+    """Exit code 4: unsafe output path (e.g. symlink target)."""
+
+
+_GZIP_MAGIC = b"\x1f\x8b"
+
+
+def check_safe_output_path(path: Path) -> None:
+    """Refuse existing symlink targets before opening or creating them."""
+    if os.path.lexists(path) and os.path.islink(path):
+        raise UnsafeOutputError(f"Refusing to write through symlink output path: {path}")
+
+
+def check_safe_out_dir(out_dir: Path, names: tuple[str, ...]) -> None:
+    if os.path.lexists(out_dir) and os.path.islink(out_dir) and not os.path.isdir(out_dir):
+        raise UnsafeOutputError(f"Output directory is a broken/file symlink: {out_dir}")
+    if os.path.isdir(out_dir):
+        for nm in names:
+            check_safe_output_path(out_dir / nm)
+
+
+def sanitize_json(obj: Any) -> tuple[Any, int, int]:
+    """Recursively replace non-finite floats with 0.0 and count (nan, inf)."""
+    if isinstance(obj, float):
+        if math.isnan(obj):
+            return 0.0, 1, 0
+        if math.isinf(obj):
+            return 0.0, 0, 1
+        return obj, 0, 0
+    if isinstance(obj, dict):
+        out = {}
+        nn, ni = 0, 0
+        for k, v in obj.items():
+            sv, a, b = sanitize_json(v)
+            out[str(k)] = sv
+            nn += a
+            ni += b
+        return out, nn, ni
+    if isinstance(obj, (list, tuple)):
+        out_l = []
+        nn, ni = 0, 0
+        for v in obj:
+            sv, a, b = sanitize_json(v)
+            out_l.append(sv)
+            nn += a
+            ni += b
+        return out_l, nn, ni
+    return obj, 0, 0
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    check_safe_output_path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    check_safe_output_path(path)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        check_safe_output_path(path)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    clean, _, _ = sanitize_json(payload)
+    text = json.dumps(clean, indent=2, sort_keys=False, allow_nan=False) + "\n"
+    atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def validate_bam_and_fasta(
+    tumor_bam: str,
+    ref_fasta: str,
+    normal_bam: str | None = None,
+) -> list[tuple[str, int]]:
+    """Validate BAM/FASTA existence, magic bytes, index, and headers before writing outputs."""
+    from solvus import _core
+
+    for label, p in [("tumor_bam", tumor_bam), ("ref_fasta", ref_fasta)] + (
+        [("normal_bam", normal_bam)] if normal_bam is not None else []
+    ):
+        if not p or not os.path.isfile(p):
+            raise InputMissingError(f"Missing {label}: {p}")
+        if not os.access(p, os.R_OK):
+            raise InputMissingError(f"Unreadable {label}: {p}")
+
+    # Check FASTA index
+    if not (os.path.isfile(ref_fasta + ".fai") or os.path.isfile(ref_fasta + ".gzi")):
+        raise InputMissingError(f"Missing FASTA index (.fai) for {ref_fasta}")
+
+    # Quick BAM magic check (BGZF starts with gzip header)
+    for label, p in [("tumor_bam", tumor_bam)] + ([("normal_bam", normal_bam)] if normal_bam else []):
+        with open(p, "rb") as f:
+            head = f.read(4)
+        if len(head) < 4:
+            raise CorruptInputError(f"Truncated {label}: {p}")
+        if p.endswith(".bam") and head[:2] != _GZIP_MAGIC:
+            raise CorruptInputError(f"Invalid BAM header magic in {label}: {p}")
+
+    for label, p in [("tumor_bam", tumor_bam)] + ([("normal_bam", normal_bam)] if normal_bam else []):
+        has_idx = any(os.path.isfile(cand) for cand in (
+            p + ".bai", p + ".csi", p + ".crai",
+            (p[:-4] + ".bai") if p.endswith(".bam") else "",
+        ) if cand)
+        if not has_idx:
+            raise InputMissingError(f"Missing alignment index (.bai/.csi/.crai) for {label}: {p}")
+
+    if getattr(_core, "HAVE_HTSLIB", False):
+        try:
+            contigs = _core.validate_inputs(tumor_bam, normal_bam or "", ref_fasta)
+        except Exception as exc:
+            msg = str(exc)
+            if "missing" in msg.lower() or "index" in msg.lower() or "cannot open" in msg.lower():
+                raise InputMissingError(msg) from exc
+            raise CorruptInputError(msg) from exc
+        return [(str(c), int(l)) for c, l in contigs]
+
+    import pysam
+
+    try:
+        with pysam.FastaFile(ref_fasta) as _:
+            pass
+        with pysam.AlignmentFile(tumor_bam, "rb") as tf:
+            if not tf.has_index():
+                raise InputMissingError(f"Missing BAM index for {tumor_bam}")
+            contigs = [(str(c), int(l)) for c, l in zip(tf.references, tf.lengths)]
+        if normal_bam:
+            with pysam.AlignmentFile(normal_bam, "rb") as nf:
+                if not nf.has_index():
+                    raise InputMissingError(f"Missing BAM index for {normal_bam}")
+    except (InputMissingError, CorruptInputError):
+        raise
+    except Exception as exc:
+        raise CorruptInputError(str(exc)) from exc
+    return contigs
+
+
+def write_vcf_gz_atomic(out_dir: Path, vcf_text: str) -> Path:
+    """Atomically write somatic.vcf.gz (BGZF if available, else gzip) and .tbi index."""
+    vcf_gz = out_dir / "somatic.vcf.gz"
+    vcf_tbi = out_dir / "somatic.vcf.gz.tbi"
+    check_safe_output_path(vcf_gz)
+    check_safe_output_path(vcf_tbi)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    raw_bytes = vcf_text.encode("utf-8")
+
+    bgzip_bin = shutil.which("bgzip")
+    tabix_bin = shutil.which("tabix")
+    if bgzip_bin:
+        fd_tmp, tmp_gz = tempfile.mkstemp(prefix=".somatic.vcf.gz.", suffix=".tmp", dir=str(out_dir))
+        os.close(fd_tmp)
+        try:
+            proc = subprocess.run(
+                [bgzip_bin, "-c", "-@", "1"],
+                input=raw_bytes,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=True,
+            )
+            with open(tmp_gz, "wb") as f:
+                f.write(proc.stdout)
+                f.flush()
+                os.fsync(f.fileno())
+            tmp_tbi = tmp_gz + ".tbi"
+            if tabix_bin:
+                subprocess.run([tabix_bin, "-f", "-p", "vcf", str(tmp_gz)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            check_safe_output_path(vcf_gz)
+            os.replace(tmp_gz, vcf_gz)
+            if os.path.isfile(tmp_tbi):
+                check_safe_output_path(vcf_tbi)
+                os.replace(tmp_tbi, vcf_tbi)
+            return vcf_gz
+        except Exception:
+            try:
+                os.unlink(tmp_gz)
+            except OSError:
+                pass
+            # Fallback to deterministic gzip below
+    import io
+
+    buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0) as gz:
+        gz.write(raw_bytes)
+    atomic_write_bytes(vcf_gz, buf.getvalue())
+    return vcf_gz
+
+
+def build_vcf_v43(contigs: list[tuple[str, int]], records: list[dict[str, Any]]) -> str:
+    """Format deterministic VCF v4.3 text."""
+    lines = [
+        "##fileformat=VCFv4.3",
+        "##source=SOLVUSv0.1.0",
+    ]
+    for cname, clen in contigs:
+        lines.append(f"##contig=<ID={cname},length={clen}>")
+    lines.extend([
+        '##FILTER=<ID=PASS,Description="High-posterior somatic variant">',
+        '##FILTER=<ID=LOW_EV,Description="Insufficient somatic evidence">',
+        '##FILTER=<ID=GERMLINE,Description="Consistent with germline variant">',
+        '##FILTER=<ID=ARTIFACT_ORIENT,Description="Orientation-biased strand damage artifact">',
+        '##FILTER=<ID=ARTIFACT_STRAND,Description="Strand-biased alignment or sequencing artifact">',
+        '##FILTER=<ID=ARTIFACT_END,Description="Read-end proximity artifact">',
+        '##FILTER=<ID=ARTIFACT_CLIP,Description="Soft-clip adjacent alignment artifact">',
+        '##FILTER=<ID=ARTIFACT_MAPQ,Description="Mapping quality or excess mismatch artifact">',
+        '##FILTER=<ID=ARTIFACT_BQ,Description="Low base quality artifact">',
+        '##FILTER=<ID=ARTIFACT_DUP,Description="Single-strand discordant or duplex artifact">',
+        '##FILTER=<ID=ARTIFACT_MULTI,Description="Multiallelic noise locus">',
+        '##FILTER=<ID=ARTIFACT_SHARED,Description="Shared tumor/normal systematic artifact">',
+        '##INFO=<ID=VAF,Number=1,Type=Float,Description="Tumor variant allele fraction">',
+        '##INFO=<ID=DP,Number=1,Type=Integer,Description="Tumor collapsed total depth">',
+        '##INFO=<ID=AD,Number=R,Type=Integer,Description="Tumor collapsed allele depths (ref,alt)">',
+        '##INFO=<ID=NDP,Number=1,Type=Integer,Description="Normal collapsed total depth">',
+        '##INFO=<ID=NAD,Number=1,Type=Integer,Description="Normal collapsed alt depth">',
+        '##INFO=<ID=LOGBF,Number=1,Type=Float,Description="Log Bayes factor (somatic vs non-somatic)">',
+        '##INFO=<ID=POST,Number=1,Type=Float,Description="Posterior probability somatic">',
+        '##INFO=<ID=CCF,Number=1,Type=Float,Description="Estimated cancer cell fraction">',
+        '##INFO=<ID=MULT,Number=1,Type=Integer,Description="Estimated integer copy multiplicity">',
+        '##INFO=<ID=F1R2,Number=1,Type=Integer,Description="Single-strand F1R2 alt molecule count">',
+        '##INFO=<ID=F2R1,Number=1,Type=Integer,Description="Single-strand F2R1 alt molecule count">',
+        '##INFO=<ID=STRAND,Number=2,Type=Integer,Description="Single-strand alt counts (fwd,rev)">',
+        '##INFO=<ID=DUPLEX,Number=1,Type=Integer,Description="Duplex-confirmed alt molecule count">',
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO",
+    ])
+    for r in records:
+        post = max(0.0, min(1.0, float(r["post"])))
+        qual_val = min(999.0, -10.0 * math.log10(max(1e-100, 1.0 - post))) if post < 1.0 else 999.0
+        info = (
+            f"VAF={r['vaf']:.6f};DP={int(r['dp'])};AD={int(r['t_ref'])},{int(r['t_alt'])};"
+            f"NDP={int(r['ndp'])};NAD={int(r['nad'])};LOGBF={r['log_bf']:.4f};POST={post:.6f};"
+            f"CCF={r['ccf']:.4f};MULT={int(r['mult'])};F1R2={int(r['f1r2'])};F2R1={int(r['f2r1'])};"
+            f"STRAND={int(r['fwd'])},{int(r['rev'])};DUPLEX={int(r['duplex'])}"
+        )
+        lines.append(
+            f"{r['chrom']}\t{int(r['pos1'])}\t.\t{r['ref']}\t{r['alt']}\t{qual_val:.1f}\t{r['filter']}\t{info}"
+        )
+    return "\n".join(lines) + "\n"

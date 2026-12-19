@@ -1,0 +1,503 @@
+#include <cstring>
+#include <pybind11/numpy.h>
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "solvus_core/bam_scanner.hpp"
+#include "solvus_core/math_utils.hpp"
+#include "solvus_core/models.hpp"
+#include "solvus_core/ploidy_hmm.hpp"
+
+namespace py = pybind11;
+
+namespace {
+
+int32_t get_i32(const py::dict& d, const char* k, int32_t def = 0) {
+    if (d.contains(k)) return py::cast<int32_t>(d[k]);
+    return def;
+}
+bool get_bool(const py::dict& d, const char* k, bool def = false) {
+    if (d.contains(k)) return py::cast<bool>(d[k]);
+    return def;
+}
+double get_f64(const py::dict& d, const char* k, double def = 0.0) {
+    if (d.contains(k)) return py::cast<double>(d[k]);
+    return def;
+}
+template <size_t N>
+void get_arr_i32(const py::dict& d, const char* k, std::array<int32_t, N>& out) {
+    if (!d.contains(k)) return;
+    auto seq = py::cast<std::vector<int32_t>>(d[k]);
+    for (size_t i = 0; i < std::min(N, seq.size()); ++i) out[i] = seq[i];
+}
+template <size_t N>
+void get_arr_f64(const py::dict& d, const char* k, std::array<double, N>& out) {
+    if (!d.contains(k)) return;
+    auto seq = py::cast<std::vector<double>>(d[k]);
+    for (size_t i = 0; i < std::min(N, seq.size()); ++i) out[i] = seq[i];
+}
+
+solvus::LocusCounts counts_from_dict(const py::dict& d) {
+    solvus::LocusCounts c;
+    c.is_indel = get_bool(d, "is_indel", false);
+    c.is_del = get_bool(d, "is_del", false);
+    c.has_normal = get_bool(d, "has_normal", false);
+    c.ref_idx = get_i32(d, "ref_idx", 0);
+    c.alt_idx = get_i32(d, "alt_idx", 1);
+    c.hplen = get_i32(d, "hplen", 1);
+    c.rep_bin = get_i32(d, "rep_bin", 0);
+    get_arr_i32(d, "k_q", c.k_q);
+    get_arr_i32(d, "n_q", c.n_q);
+    c.k_q3_f1r2 = get_i32(d, "k_q3_f1r2", 0);
+    c.n_q3_f1r2 = get_i32(d, "n_q3_f1r2", 0);
+    c.k_q3_f2r1 = get_i32(d, "k_q3_f2r1", 0);
+    c.n_q3_f2r1 = get_i32(d, "n_q3_f2r1", 0);
+    c.t_ss_ref = get_i32(d, "t_ss_ref", 0);
+    c.t_ss_alt = get_i32(d, "t_ss_alt", 0);
+    c.t_other_alt = get_i32(d, "t_other_alt", 0);
+    c.t_alt_f1r2 = get_i32(d, "t_alt_f1r2", 0);
+    c.t_alt_f2r1 = get_i32(d, "t_alt_f2r1", 0);
+    c.t_ref_f1r2 = get_i32(d, "t_ref_f1r2", 0);
+    c.t_ref_f2r1 = get_i32(d, "t_ref_f2r1", 0);
+    c.t_alt_fwd = get_i32(d, "t_alt_fwd", 0);
+    c.t_alt_rev = get_i32(d, "t_alt_rev", 0);
+    c.t_ref_fwd = get_i32(d, "t_ref_fwd", 0);
+    c.t_ref_rev = get_i32(d, "t_ref_rev", 0);
+    get_arr_i32(d, "end_ref", c.end_ref);
+    get_arr_i32(d, "end_alt", c.end_alt);
+    get_arr_i32(d, "clip_ref", c.clip_ref);
+    get_arr_i32(d, "clip_alt", c.clip_alt);
+    get_arr_i32(d, "bq_ref", c.bq_ref);
+    get_arr_i32(d, "bq_alt", c.bq_alt);
+    get_arr_i32(d, "mq_ref", c.mq_ref);
+    get_arr_i32(d, "mq_alt", c.mq_alt);
+    get_arr_i32(d, "nm_ref", c.nm_ref);
+    get_arr_i32(d, "nm_alt", c.nm_alt);
+    c.t_n_dup = get_i32(d, "t_n_dup", 0);
+    c.t_k_dup = get_i32(d, "t_k_dup", 0);
+    c.t_k_disc = get_i32(d, "t_k_disc", 0);
+    c.t_n_dup_tot = get_i32(d, "t_n_dup_tot", 0);
+    c.n_dp = get_i32(d, "n_dp", 0);
+    c.n_alt = get_i32(d, "n_alt", 0);
+    c.n_nearby_indel = get_i32(d, "n_nearby_indel", 0);
+    return c;
+}
+
+solvus::ChannelModel channel_from_dict(const py::dict& d) {
+    solvus::ChannelModel ch;
+    get_arr_f64(d, "eps_f1r2", ch.eps_f1r2);
+    get_arr_f64(d, "eps_f2r1", ch.eps_f2r1);
+    get_arr_f64(d, "kappa_sub", ch.kappa_sub);
+    get_arr_f64(d, "eps_n", ch.eps_n);
+    get_arr_f64(d, "kappa_n", ch.kappa_n);
+    get_arr_f64(d, "log_prior_orient_f1r2", ch.log_prior_orient_f1r2);
+    get_arr_f64(d, "log_prior_orient_f2r1", ch.log_prior_orient_f2r1);
+    get_arr_f64(d, "rep_snv_mult", ch.rep_snv_mult);
+    get_arr_f64(d, "rep_snv_kappa", ch.rep_snv_kappa);
+    get_arr_f64(d, "eps_ins", ch.eps_ins);
+    get_arr_f64(d, "kappa_ins", ch.kappa_ins);
+    get_arr_f64(d, "eps_del", ch.eps_del);
+    get_arr_f64(d, "kappa_del", ch.kappa_del);
+    get_arr_f64(d, "eps_ins_n", ch.eps_ins_n);
+    get_arr_f64(d, "eps_del_n", ch.eps_del_n);
+    ch.bg_f1r2 = get_f64(d, "bg_f1r2", ch.bg_f1r2);
+    ch.bg_fwd = get_f64(d, "bg_fwd", ch.bg_fwd);
+    ch.eps_ss = get_f64(d, "eps_ss", ch.eps_ss);
+    ch.eps_dup = get_f64(d, "eps_dup", ch.eps_dup);
+    ch.kappa_dup = get_f64(d, "kappa_dup", ch.kappa_dup);
+    ch.tin_fraction = get_f64(d, "tin_fraction", ch.tin_fraction);
+    ch.pi_som = get_f64(d, "pi_som", ch.pi_som);
+    ch.pi_som_indel = get_f64(d, "pi_som_indel", ch.pi_som);
+    ch.vaf_alpha = get_f64(d, "vaf_alpha", ch.vaf_alpha);
+    ch.vaf_beta = get_f64(d, "vaf_beta", ch.vaf_beta);
+    ch.lw_som = solvus::make_vaf_logw(std::max(1e-3, ch.vaf_alpha), std::max(1e-3, ch.vaf_beta));
+    ch.pi_germ_het = get_f64(d, "pi_germ_het", ch.pi_germ_het);
+    ch.pi_germ_hom = get_f64(d, "pi_germ_hom", ch.pi_germ_hom);
+    ch.pi_art_base = get_f64(d, "pi_art_base", ch.pi_art_base);
+    ch.pi_art_shared = get_f64(d, "pi_art_shared", ch.pi_art_shared);
+    return ch;
+}
+
+#ifdef SOLVUS_HAVE_HTSLIB
+py::dict channel_to_dict(const solvus::ChannelModel& ch) {
+    py::dict d;
+    d["eps_f1r2"] = std::vector<double>(ch.eps_f1r2.begin(), ch.eps_f1r2.end());
+    d["eps_f2r1"] = std::vector<double>(ch.eps_f2r1.begin(), ch.eps_f2r1.end());
+    d["kappa_sub"] = std::vector<double>(ch.kappa_sub.begin(), ch.kappa_sub.end());
+    d["eps_n"] = std::vector<double>(ch.eps_n.begin(), ch.eps_n.end());
+    d["bg_f1r2"] = ch.bg_f1r2;
+    d["bg_fwd"] = ch.bg_fwd;
+    d["eps_ss"] = ch.eps_ss;
+    d["eps_dup"] = ch.eps_dup;
+    d["tin_fraction"] = ch.tin_fraction;
+    d["pi_som"] = ch.pi_som;
+    d["pi_som_indel"] = ch.pi_som_indel;
+    d["vaf_alpha"] = ch.vaf_alpha;
+    d["vaf_beta"] = ch.vaf_beta;
+    d["has_umi"] = ch.has_umi;
+    d["duplex_detected"] = ch.duplex_detected;
+    d["cal_dup_pairs"] = ch.cal_dup_pairs;
+    d["cal_ss_mols"] = ch.cal_ss_mols;
+    d["em_pi"] = std::vector<double>(ch.em_pi.begin(), ch.em_pi.end());
+    return d;
+}
+#endif
+
+
+
+py::array_t<double> py_phased_baf_segments_grid(
+    py::array_t<int64_t, py::array::c_style | py::array::forcecast> seg_offsets,
+    py::array_t<int32_t, py::array::c_style | py::array::forcecast> alt,
+    py::array_t<int32_t, py::array::c_style | py::array::forcecast> dp,
+    py::object ps_obj,
+    py::object phase_obj,
+    py::array_t<double, py::array::c_style | py::array::forcecast> p_grid,
+    double switch_err,
+    double kappa,
+    double p_center,
+    int threads
+) {
+    int64_t S = static_cast<int64_t>(seg_offsets.size()) - 1;
+    int64_t G = static_cast<int64_t>(p_grid.size());
+    py::array_t<double> out({S, G});
+    if (S <= 0 || G <= 0) return out;
+    auto out_buf = out.mutable_data();
+    const int64_t* offs = seg_offsets.data();
+    const int32_t* alt_p = alt.data();
+    const int32_t* dp_p = dp.data();
+    const double* pg = p_grid.data();
+
+    py::array_t<int64_t, py::array::c_style | py::array::forcecast> ps_arr;
+    py::array_t<int8_t, py::array::c_style | py::array::forcecast> ph_arr;
+    const int64_t* ps_p = nullptr;
+    const int8_t* ph_p = nullptr;
+    if (!ps_obj.is_none()) {
+        ps_arr = ps_obj.cast<py::array_t<int64_t, py::array::c_style | py::array::forcecast>>();
+        ps_p = ps_arr.data();
+    }
+    if (!phase_obj.is_none()) {
+        ph_arr = phase_obj.cast<py::array_t<int8_t, py::array::c_style | py::array::forcecast>>();
+        ph_p = ph_arr.data();
+    }
+
+    int nt = solvus::effective_threads(threads);
+    {
+        py::gil_scoped_release rel;
+#ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic, 1) num_threads(nt)
+#endif
+        for (int64_t s = 0; s < S; ++s) {
+            int64_t i0 = offs[s];
+            int64_t cnt = offs[s + 1] - i0;
+            for (int64_t g = 0; g < G; ++g) {
+                if (cnt <= 0) {
+                    out_buf[s * G + g] = 0.0;
+                } else {
+                    out_buf[s * G + g] = solvus::phased_baf_loglik_bb(
+                        alt_p + i0, dp_p + i0,
+                        ps_p ? (ps_p + i0) : nullptr,
+                        ph_p ? (ph_p + i0) : nullptr,
+                        cnt, pg[g], switch_err, kappa, p_center);
+                }
+            }
+        }
+    }
+    (void)nt;
+    return out;
+}
+
+std::pair<double, double> py_phased_baf_fb_switches(
+    py::array_t<int64_t, py::array::c_style | py::array::forcecast> seg_offsets,
+    py::array_t<int32_t, py::array::c_style | py::array::forcecast> alt,
+    py::array_t<int32_t, py::array::c_style | py::array::forcecast> dp,
+    py::array_t<int64_t, py::array::c_style | py::array::forcecast> ps,
+    py::array_t<int8_t, py::array::c_style | py::array::forcecast> phase,
+    py::array_t<double, py::array::c_style | py::array::forcecast> seg_pmaj,
+    double switch_err,
+    double kappa,
+    double p_center,
+    int threads
+) {
+    int64_t S = static_cast<int64_t>(seg_offsets.size()) - 1;
+    const int64_t* offs = seg_offsets.data();
+    const int32_t* alt_p = alt.data();
+    const int32_t* dp_p = dp.data();
+    const int64_t* ps_p = ps.data();
+    const int8_t* ph_p = phase.data();
+    const double* pm = seg_pmaj.data();
+    std::vector<double> sw_s(static_cast<size_t>(std::max<int64_t>(0, S)), 0.0);
+    std::vector<double> tot_s(static_cast<size_t>(std::max<int64_t>(0, S)), 0.0);
+    int nt = solvus::effective_threads(threads);
+    {
+        py::gil_scoped_release rel;
+#ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic, 1) num_threads(nt)
+#endif
+        for (int64_t s = 0; s < S; ++s) {
+            int64_t i0 = offs[s];
+            int64_t cnt = offs[s + 1] - i0;
+            auto pr = solvus::phased_baf_fb_switches(
+                alt_p + i0, dp_p + i0, ps_p + i0, ph_p + i0, cnt, pm[s], switch_err, kappa, p_center);
+            sw_s[static_cast<size_t>(s)] = pr.first;
+            tot_s[static_cast<size_t>(s)] = pr.second;
+        }
+    }
+    (void)nt;
+    double es = 0.0, et = 0.0;
+    for (int64_t s = 0; s < S; ++s) {
+        es += sw_s[static_cast<size_t>(s)];
+        et += tot_s[static_cast<size_t>(s)];
+    }
+    return {es, et};
+}
+
+double py_ploidy_segment_loglik(
+    double lrr,
+    py::object baf_counts,
+    double rho,
+    double psi,
+    int n_a,
+    int n_b,
+    double sigma_lrr
+) {
+    if (baf_counts.is_none()) {
+        return solvus::ploidy_segment_loglik(lrr, nullptr, nullptr, 0, rho, psi, n_a, n_b, sigma_lrr);
+    }
+    if (py::isinstance<py::tuple>(baf_counts) || py::isinstance<py::list>(baf_counts)) {
+        auto seq = baf_counts.cast<py::sequence>();
+        if (seq.size() == 2) {
+            auto alt = seq[0].cast<py::array_t<int32_t, py::array::c_style | py::array::forcecast>>();
+            auto dp = seq[1].cast<py::array_t<int32_t, py::array::c_style | py::array::forcecast>>();
+            return solvus::ploidy_segment_loglik(lrr, alt.data(), dp.data(), static_cast<int64_t>(alt.size()), rho, psi, n_a, n_b, sigma_lrr);
+        }
+    }
+    auto arr = baf_counts.cast<py::array_t<int32_t, py::array::c_style | py::array::forcecast>>();
+    if (arr.ndim() == 2 && arr.shape(1) == 2) {
+        int64_t m = arr.shape(0);
+        std::vector<int32_t> alt(static_cast<size_t>(m)), dp(static_cast<size_t>(m));
+        const int32_t* p = arr.data();
+        for (int64_t i = 0; i < m; ++i) { alt[i] = p[2 * i]; dp[i] = p[2 * i + 1]; }
+        return solvus::ploidy_segment_loglik(lrr, alt.data(), dp.data(), m, rho, psi, n_a, n_b, sigma_lrr);
+    }
+    return solvus::ploidy_segment_loglik(lrr, nullptr, nullptr, 0, rho, psi, n_a, n_b, sigma_lrr);
+}
+
+std::tuple<double, double, double, double, double, double> py_score_somatic_locus(
+    const py::dict& counts,
+    const py::dict& channel
+) {
+    auto c = counts_from_dict(counts);
+    auto ch = channel_from_dict(channel);
+    auto s = solvus::score_somatic_locus(c, ch);
+    return {s.log_bf, s.post, s.ll_somatic, s.ll_null, s.ll_germ, s.ll_art};
+}
+
+#ifdef SOLVUS_HAVE_HTSLIB
+py::dict py_scan_somatic_htslib(
+    const std::string& tumor_bam,
+    const std::string& normal_bam,
+    const std::string& ref_fasta,
+    const std::vector<std::tuple<std::string, int64_t, int64_t, int32_t>>& iv_tuples,
+    int threads
+) {
+    std::vector<solvus::Interval> ivs;
+    ivs.reserve(iv_tuples.size());
+    for (const auto& t : iv_tuples) {
+        ivs.push_back({std::get<0>(t), std::get<1>(t), std::get<2>(t), std::get<3>(t)});
+    }
+    solvus::ScanResult sr;
+    {
+        py::gil_scoped_release rel;
+        sr = solvus::scan_and_call_htslib(tumor_bam, normal_bam, ref_fasta, ivs, threads);
+    }
+
+    py::list calls;
+    for (const auto& cc : sr.candidates) {
+        if (cc.score.filter != solvus::FilterCode::PASS && cc.score.post < 0.05) continue;
+        const auto& c = cc.counts;
+        int32_t t_alt = c.t_ss_alt + c.t_k_dup;
+        int32_t t_ref = c.t_ss_ref + (c.t_n_dup - c.t_k_dup);
+        int32_t t_dp = t_alt + t_ref;
+        calls.append(py::make_tuple(
+            cc.chrom,
+            cc.pos0 + 1,
+            cc.ref,
+            cc.alt,
+            std::string(solvus::filter_name(cc.score.filter)),
+            cc.score.vaf_hat,
+            t_dp,
+            t_ref,
+            t_alt,
+            c.n_dp,
+            c.n_alt,
+            cc.score.log_bf,
+            cc.score.post,
+            c.t_alt_f1r2,
+            c.t_alt_f2r1,
+            c.t_alt_fwd,
+            c.t_alt_rev,
+            c.t_k_dup,
+            cc.seg_id,
+            c.is_indel
+        ));
+    }
+
+    int64_t nh = static_cast<int64_t>(sr.het_snps.size());
+    py::array_t<int32_t> het_seg(nh), het_tdp(nh), het_talt(nh), het_ndp(nh), het_nalt(nh);
+    py::array_t<int64_t> het_pos(nh);
+    auto* hs = het_seg.mutable_data();
+    auto* hp = het_pos.mutable_data();
+    auto* htd = het_tdp.mutable_data();
+    auto* hta = het_talt.mutable_data();
+    auto* hnd = het_ndp.mutable_data();
+    auto* hna = het_nalt.mutable_data();
+    for (int64_t i = 0; i < nh; ++i) {
+        const auto& x = sr.het_snps[static_cast<size_t>(i)];
+        hs[i] = x.seg_id;
+        hp[i] = x.pos0;
+        htd[i] = x.t_dp;
+        hta[i] = x.t_alt;
+        hnd[i] = x.n_dp;
+        hna[i] = x.n_alt;
+    }
+
+    py::list bins;
+    for (const auto& db : sr.depth_bins) {
+        bins.append(py::make_tuple(db.seg_id, db.chrom, db.start0, db.end0, db.t_reads, db.n_reads, db.gc_bases, db.acgt_bases));
+    }
+
+    py::dict out;
+    out["channel"] = channel_to_dict(sr.channel);
+    out["calls"] = calls;
+    out["het_seg"] = het_seg;
+    out["het_pos"] = het_pos;
+    out["callable_bp"] = sr.callable_bp;
+    out["het_t_dp"] = het_tdp;
+    out["het_t_alt"] = het_talt;
+    out["het_n_dp"] = het_ndp;
+    out["het_n_alt"] = het_nalt;
+    out["depth_bins"] = bins;
+    out["total_bp"] = sr.total_bp;
+    out["converged"] = sr.converged;
+    out["n_iter"] = sr.n_iter;
+    out["n_candidates_evaluated"] = static_cast<int64_t>(sr.candidates.size());
+    return out;
+}
+#endif
+
+}  // namespace
+
+PYBIND11_MODULE(_core, m) {
+    m.doc() = "SOLVUS C++20 collapsed variational Bayes and joint EM core";
+#ifdef SOLVUS_HAVE_HTSLIB
+    m.attr("HAVE_HTSLIB") = true;
+    m.def("validate_inputs", &solvus::validate_and_list_contigs,
+          py::arg("tumor_bam"), py::arg("normal_bam"), py::arg("ref_fasta"));
+    m.def("scan_somatic_htslib", &py_scan_somatic_htslib,
+          py::arg("tumor_bam"), py::arg("normal_bam"), py::arg("ref_fasta"),
+          py::arg("intervals"), py::arg("threads") = 4);
+#else
+    m.attr("HAVE_HTSLIB") = false;
+#endif
+#ifdef _OPENMP
+    m.attr("HAVE_OPENMP") = true;
+#else
+    m.attr("HAVE_OPENMP") = false;
+#endif
+    m.def("log_betabinom", &solvus::log_betabinom,
+          py::arg("k"), py::arg("n"), py::arg("alpha"), py::arg("beta"));
+    m.def("phased_baf_loglik", [](
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> alt,
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> dp,
+        py::array_t<int64_t, py::array::c_style | py::array::forcecast> ps,
+        py::array_t<int8_t, py::array::c_style | py::array::forcecast> phase,
+        double p_major, double switch_err, double conc
+    ) {
+        size_t n = static_cast<size_t>(std::min({alt.size(), dp.size(), ps.size(), phase.size()}));
+        if (conc <= 0.0) {
+            return solvus::phased_baf_loglik(alt.data(), dp.data(), ps.data(), phase.data(), static_cast<int64_t>(n), p_major, switch_err);
+        }
+        return solvus::hmm::phased_baf_loglik(alt.data(), dp.data(), ps.data(), phase.data(), n, p_major, switch_err, conc);
+    }, py::arg("alt"), py::arg("dp"), py::arg("ps"), py::arg("phase"),
+       py::arg("p_major"), py::arg("switch_err"), py::arg("conc") = 0.0);
+    m.def("precompute_baf_table", [](
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> alt,
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> dp,
+        py::object ps_obj, py::object phase_obj,
+        py::array_t<int64_t, py::array::c_style | py::array::forcecast> seg_offsets,
+        py::array_t<double, py::array::c_style | py::array::forcecast> p_grid,
+        double switch_err, double conc, int threads
+    ) {
+        bool is_phased = !ps_obj.is_none() && !phase_obj.is_none();
+        py::array_t<int64_t, py::array::c_style | py::array::forcecast> ps_arr;
+        py::array_t<int8_t, py::array::c_style | py::array::forcecast> ph_arr;
+        const int64_t* ps_p = nullptr;
+        const int8_t* ph_p = nullptr;
+        if (is_phased) {
+            ps_arr = ps_obj.cast<py::array_t<int64_t, py::array::c_style | py::array::forcecast>>();
+            ph_arr = phase_obj.cast<py::array_t<int8_t, py::array::c_style | py::array::forcecast>>();
+            ps_p = ps_arr.data();
+            ph_p = ph_arr.data();
+        }
+        size_t n_segs = (seg_offsets.size() > 0) ? static_cast<size_t>(seg_offsets.size() - 1) : 0;
+        size_t n_grid = static_cast<size_t>(p_grid.size());
+        std::vector<double> tab;
+        {
+            py::gil_scoped_release rel;
+            tab = solvus::hmm::precompute_baf_table(alt.data(), dp.data(), ps_p, ph_p, is_phased,
+                                                    seg_offsets.data(), n_segs, p_grid.data(), n_grid, switch_err, conc, threads);
+        }
+        py::array_t<double> out({static_cast<py::ssize_t>(n_segs), static_cast<py::ssize_t>(n_grid)});
+        if (!tab.empty()) std::memcpy(out.mutable_data(), tab.data(), tab.size() * sizeof(double));
+        return out;
+    }, py::arg("alt"), py::arg("dp"), py::arg("ps"), py::arg("phase"),
+       py::arg("seg_offsets"), py::arg("p_grid"), py::arg("switch_err"), py::arg("conc") = 0.0, py::arg("threads") = 1);
+    m.def("eval_ploidy_grid", [](
+        py::array_t<double, py::array::c_style | py::array::forcecast> seg_lrr,
+        py::array_t<double, py::array::c_style | py::array::forcecast> seg_w,
+        py::array_t<double, py::array::c_style | py::array::forcecast> baf_table,
+        py::array_t<double, py::array::c_style | py::array::forcecast> p_grid,
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> states_a,
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> states_b,
+        py::array_t<double, py::array::c_style | py::array::forcecast> rho_grid,
+        py::array_t<double, py::array::c_style | py::array::forcecast> psi_grid,
+        double sigma_lrr, double t_df, int threads
+    ) {
+        size_t n_segs = static_cast<size_t>(seg_lrr.size());
+        size_t n_grid = static_cast<size_t>(p_grid.size());
+        size_t n_st = static_cast<size_t>(states_a.size());
+        size_t n_r = static_cast<size_t>(rho_grid.size());
+        size_t n_p = static_cast<size_t>(psi_grid.size());
+        std::vector<double> sc;
+        {
+            py::gil_scoped_release rel;
+            sc = solvus::hmm::eval_ploidy_grid(seg_lrr.data(), seg_w.data(), baf_table.data(), n_segs,
+                                               p_grid.data(), n_grid, states_a.data(), states_b.data(), n_st,
+                                               rho_grid.data(), n_r, psi_grid.data(), n_p, sigma_lrr, t_df, threads);
+        }
+        py::array_t<double> out({static_cast<py::ssize_t>(n_r), static_cast<py::ssize_t>(n_p)});
+        if (!sc.empty()) std::memcpy(out.mutable_data(), sc.data(), sc.size() * sizeof(double));
+        return out;
+    });
+    m.def("phased_baf_segments_grid", &py_phased_baf_segments_grid,
+          py::arg("seg_offsets"), py::arg("alt"), py::arg("dp"), py::arg("ps"),
+          py::arg("phase"), py::arg("p_grid"), py::arg("switch_err"),
+          py::arg("kappa") = 1e9, py::arg("p_center") = 0.5, py::arg("threads") = 1);
+    m.def("phased_baf_fb_switches", &py_phased_baf_fb_switches,
+          py::arg("seg_offsets"), py::arg("alt"), py::arg("dp"), py::arg("ps"),
+          py::arg("phase"), py::arg("seg_p_major"), py::arg("switch_err"),
+          py::arg("kappa") = 1e9, py::arg("p_center") = 0.5, py::arg("threads") = 1);
+    m.def("ploidy_segment_loglik", &py_ploidy_segment_loglik,
+          py::arg("lrr"), py::arg("baf_counts"), py::arg("rho"), py::arg("psi"),
+          py::arg("n_a"), py::arg("n_b"), py::arg("sigma_lrr"));
+    m.def("score_somatic_locus", &py_score_somatic_locus,
+          py::arg("counts"), py::arg("channel"));
+}

@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=77.0", "pybind11>=2.11"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "solvus"
+version = "0.1.0"
+description = "Zero-tuning joint somatic variant, allele-specific copy-number, purity/ploidy, clonal structure, duplex ctDNA, and single-cell CNV caller."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Alexander Tarashansky", email = "alec@openevidence.com" },
+]
+keywords = [
+    "cancer-genomics",
+    "somatic-variants",
+    "copy-number",
+    "purity-ploidy",
+    "whole-genome-doubling",
+    "ctdna",
+    "single-cell-cnv",
+    "bioinformatics",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.11",
+]
+
+[project.optional-dependencies]
+bam = ["pysam>=0.21"]
+dev = ["pytest>=7.0", "pysam>=0.21"]
+
+[project.scripts]
+solvus = "solvus.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "python"}
+
+[tool.setuptools.packages.find]
+where = ["python"]
