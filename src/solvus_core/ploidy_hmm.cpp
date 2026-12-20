@@ -155,7 +155,7 @@ std::vector<double> precompute_baf_table(
     (void)threads;
     size_t total_jobs = n_segs * n_grid;
 #ifdef _OPENMP
-    int nt = std::max(1, threads);
+    int nt = solvus::effective_threads(threads);
 #pragma omp parallel for schedule(dynamic, 4) num_threads(nt)
 #endif
     for (size_t job = 0; job < total_jobs; ++job) {
@@ -237,7 +237,7 @@ std::vector<double> eval_ploidy_grid(
     (void)threads;
     size_t total = n_rho * n_psi;
 #ifdef _OPENMP
-    int nt = std::max(1, threads);
+    int nt = solvus::effective_threads(threads);
 #pragma omp parallel for schedule(static) num_threads(nt)
 #endif
     for (size_t idx = 0; idx < total; ++idx) {
