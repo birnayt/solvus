@@ -120,9 +120,10 @@ def _compute_bin_lrr(depth_bins: list[tuple], mappable_bin: np.ndarray | None = 
     gc = gc_b[valid] / np.maximum(ac_b[valid], 1.0)
     corr_lrr = raw_lrr.copy()
 
-    # Robust degree-2 GC trend correction via IRLS (Cauchy weights) when enough bins span GC
-    if int(valid.sum()) >= 25 and float(np.std(gc)) >= 0.015:
-        x = gc - float(np.median(gc))
+    # Robust degree-2 GC trend correction via IRLS (Cauchy weights) on standardized GC
+    gc_sd = float(np.std(gc))
+    if int(valid.sum()) >= 25 and gc_sd >= 0.015:
+        x = (gc - float(np.median(gc))) / gc_sd
         X = np.column_stack([np.ones_like(x), x, x * x])
         w = np.ones_like(x)
         coef = np.zeros(3, dtype=np.float64)
@@ -762,9 +763,22 @@ def call_somatic(
             if matched_ph >= 10:
                 snp_ps_a = ps_arr
                 snp_ph_a = ph_arr
+        baf_seg, baf_tdp, baf_talt = het_seg, het_tdp, het_talt
+        if (
+            phased_map is None
+            and normal_bam is not None
+            and getattr(_core, "HAVE_HTSLIB", False)
+            and hasattr(_core, "collapse_microhaplotypes_htslib")
+            and het_seg.size >= 2
+        ):
+            seg_chroms = [ch for ch, _, _ in seg_meta]
+            baf_seg, baf_tdp, baf_talt = _core.collapse_microhaplotypes_htslib(
+                tumor_bam, normal_bam, ref_fasta, seg_chroms,
+                het_seg, het_pos, het_tdp, het_talt, max(1, int(threads)),
+            )
         fit_seg_w = np.where(good_baf, seg_w, 0.0) if int(good_baf.sum()) >= 3 else seg_w
         cnv = _infer_cnv_ploidy_impl(
-            seg_lrr, fit_seg_w, het_seg, het_tdp, het_talt,
+            seg_lrr, fit_seg_w, baf_seg, baf_tdp, baf_talt,
             snp_ps=snp_ps_a, snp_phase=snp_ph_a,
             snv_seg=snv_seg_a, snv_dp_t=snv_dp_a, snv_alt_t=snv_alt_a,
             seg_lrr_se=seg_lrr_se,
@@ -861,7 +875,7 @@ def call_somatic(
         "em_channel_weights": {nm: round(float(em_pi[i]), 5) for i, nm in enumerate(ch_names) if i < len(em_pi)},
     }
     summary: dict[str, Any] = {
-        "version": "0.3.1",
+        "version": "0.4.0",
         "purity": round(purity, 5),
         "dna_fraction": round(dna_frac, 5),
         "ploidy": round(ploidy, 5),

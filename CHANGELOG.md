@@ -2,6 +2,29 @@
 
 All notable changes to SOLVUS are documented in this file.
 
+## [0.4.0] - 2026-12-20
+
+### Added
+- **Normal-phased, molecule-deduplicated micro-haplotypes (`src/solvus_core/bam_scanner.hpp`, `bindings.cpp`, `python/solvus/somatic.py`):** When no `--phased-vcf` is supplied, adjacent germline het SNPs linked by `>= 2` concordant normal fragments (zero discordance) are grouped strictly from the normal BAM; each tumor fragment (`QNAME`) contributes at most one vote per block (discarding internally conflicting fragments).
+- **Symmetric global LRR baseline offset `delta_lrr` (`python/solvus/ploidy.py`):** Profiles `delta_lrr ~ N(0, 0.12^2)` symmetrically inside both `H_0` and `H_1` (returned as `delta_lrr`), making purity/ploidy calls invariant to global depth-ratio shifts.
+- **Exact-parity tiled streaming engine & `lgamma` LUT (`src/solvus_core/{bam_scanner,models,haplotype_realign,math_utils}.hpp`, `ploidy_hmm.cpp`):** `O(L)` repeat-bin calculation, single-pass bounds-checked SAMv1 aux scanner, 4-bit packed-reference SWAR matching, 8-kb lock-step tiled streaming (`8 MiB` cache cap with transparent htslib fallback), fused calibration, LPT chunk scheduling (canonical concatenation for `1t == Nt` determinism), `SomaticLocusCache` for EB-EM/TiN, and a bounded per-depth `std::lgamma` LUT in `precompute_baf_table` (`max rel err 1.05e-15`). Cuts wall time 1.4x to 4.6x vs. v0.3.1 (37.8x to 114.0x faster than Mutect2 on 19 matched 4-thread SEQC2 slices) and cuts peak RSS 8 to 609 MB on 7 of 8 measured benchmarks (`ctdna_4t` rises 214.0 to 232.8 MB).
+- **8 new regression tests (`tests/test_solvus.py`, 59 total):** Global `delta_lrr` shift invariance & null calibration, exact `0.0`-drift shuffle invariance at `S = 80, 150`, `precompute_baf_table` LUT parity, 4 micro-haplotype/hierarchical-conc/GC-ridge/SNV-BMA tests, and a structureless Gaussian/uniform null test.
+- Included `benchmarks/check_bidirectional_nulls.py` in `MANIFEST.in` so the sdist ships it.
+
+### Changed
+- **Standardized GC-ridge LRR correction (`python/solvus/somatic.py`):** Standardizes bin GC by its sample SD before the existing Cauchy-IRLS degree-2 ridge regression (zero new constants).
+- **Hierarchical joint `(conc, sigma_p)` MLE (`python/solvus/ploidy.py`):** Replaces the hard per-segment BIC gate (`b0 - 0.5`) and `conc_null` asymmetry with a shared outlier-robust hierarchical `H_0` MLE (`_CONC_MIN = 15.0`).
+- **Equal-weight CN + SNV BMA & uncapped candidate modes (`python/solvus/ploidy.py`):** Removes the `cand_modes[:8]` cap before SNV ranking and scores `logaddexp(dll_cn, dll_joint) - log(2)` against the nested all-`(1,1)` diploid SNV null `_null_snv_bic` (passed canonically sorted SNVs).
+- **Exact `0.0`-drift shuffle invariance (`python/solvus/ploidy.py`):** Canonical content-moment sorting (with `blake2b` digest tie-breaking) for informative segments, unphased SNPs, valid segments, and SNVs (`0.0` drift at 80+ segments, down from `2.3e-5`).
+- **Deterministic 0-SNP tie-break (`python/solvus/ploidy.py`):** Sorts candidate states by `(na + nb, na - nb)` and preserves exact constant rows in `_convolve_baf_table`.
+- **CNV/ploidy gains & tradeoffs:** Detects 1 of 2 held-out 10% panels without `--phased-vcf` — `spp50_panel_10` (50x held-out 3: gain `10.08` vs. threshold `9.97`, margin `+0.11`, up from `6.07`; `0.095/2.778`, WGD true, `60/62` within 1 copy, LOH F1 `0.986`), while `blind_panel_10` (30x held-out 1) remains missed (`5.36` vs. `9.97`, up from `-0.75`). Matched-block ASCAT ploidy error drops from `0.285` to `0.107` across the 11 existing detected panels (exact `0.000` on `nv_panel`, `ea_panel`, `panel_100`; `ns_panel` `3.792 -> 3.151`, `blind_panel_il` `3.259 -> 2.981`), while `spp50_panel_75` (`0.019 -> 0.037`), `blind_panel_75` (`0.019 -> 0.111`), `panel_50` (`0.130 -> 0.148`), and `nc_panel` (`0.094 -> 0.113`) shift slightly farther (and against the 62-block mean `3.007`, 6 panels grow in error by `0.019` to `0.130`; `ea_panel` and `panel_100` each drop 1 exact block out of 62 while `within_1` and `LOH F1` rise). All 50/50 bidirectional real normal runs remain `0.000/2.000` (max gain `1.68` vs. `7.49`, down from `3.65`), and dev unphased purity MAE drops `0.0119 -> 0.0021`.
+- **SNV/indel parity:** Identical to v0.3.1 (verified on 21/21 datasets). A candidate pooled 1-class tumor-channel dispersion update evaluated prior to this release (`16fcf40c`) was dropped in full because it increased cross-chemistry FFPE null SNVs (`ffpe6_gzA_chr18_null` `33 -> 64`, `blind_ffpe24_il_null` `46 -> 48`); per-class dispersion is deferred to v0.5.0.
+- **Version:** Bumped to `0.4.0` (including VCF `##source=SOLVUSv0.4.0`).
+
+### Constant-cliff status
+- **Shared `KEPT_CLIFFS.md` rows remaining: 0** (both legacy `v0.2.0` rows were resolved in `v0.3.0`).
+- **New `v0.4.0` sensitivity notes queued for `v0.5.0`:** `_SIGMA_P_GRID` (`0.5x` gives `15/20` FP on an extreme `sigma_p = 0.10` synthetic null), `_BAF_P_GRID` (`50`-point half-resolution drops borderline `spp50_panel_10` from `10.08` to `5.71`), and `_LOG_W0X` (even `0.5/0.5` prior drops `spp50_panel_10` to `9.67`). None moves any real null; documented honestly in `C3_CONSTANT_AUDIT.md`.
+
 ## [0.3.1] - 2026-12-20
 
 ### Fixed

@@ -491,6 +491,46 @@ py::dict py_scan_somatic_htslib(
     out["n_candidates_evaluated"] = static_cast<int64_t>(sr.candidates.size());
     return out;
 }
+
+py::tuple py_collapse_microhaplotypes_htslib(
+    const std::string& tumor_bam,
+    const std::string& normal_bam,
+    const std::string& ref_fasta,
+    const std::vector<std::string>& seg_chroms,
+    py::array_t<int32_t, py::array::c_style | py::array::forcecast> het_seg,
+    py::array_t<int64_t, py::array::c_style | py::array::forcecast> het_pos,
+    py::array_t<int32_t, py::array::c_style | py::array::forcecast> het_t_dp,
+    py::array_t<int32_t, py::array::c_style | py::array::forcecast> het_t_alt,
+    int threads
+) {
+    if (het_seg.ndim() != 1 || het_pos.ndim() != 1 || het_t_dp.ndim() != 1 || het_t_alt.ndim() != 1) {
+        throw std::invalid_argument("het arrays must be 1-dimensional");
+    }
+    const auto n = het_seg.size();
+    if (het_pos.size() != n || het_t_dp.size() != n || het_t_alt.size() != n) {
+        throw std::invalid_argument("het arrays must have equal length");
+    }
+    const int32_t* hs = het_seg.data();
+    const int64_t* hp = het_pos.data();
+    const int32_t* hd = het_t_dp.data();
+    const int32_t* ha = het_t_alt.data();
+    solvus::MicrohapResult mr;
+    {
+        py::gil_scoped_release rel;
+        mr = solvus::collapse_microhaplotypes_htslib(
+            tumor_bam, normal_bam, ref_fasta, seg_chroms,
+            hs, hp, hd, ha, static_cast<std::size_t>(n), threads
+        );
+    }
+    const py::ssize_t m = static_cast<py::ssize_t>(mr.seg.size());
+    py::array_t<int32_t> o_seg(m), o_dp(m), o_alt(m);
+    if (m > 0) {
+        std::memcpy(o_seg.mutable_data(), mr.seg.data(), static_cast<std::size_t>(m) * sizeof(int32_t));
+        std::memcpy(o_dp.mutable_data(), mr.t_dp.data(), static_cast<std::size_t>(m) * sizeof(int32_t));
+        std::memcpy(o_alt.mutable_data(), mr.t_alt.data(), static_cast<std::size_t>(m) * sizeof(int32_t));
+    }
+    return py::make_tuple(o_seg, o_dp, o_alt);
+}
 #endif
 
 }  // namespace
@@ -504,6 +544,10 @@ PYBIND11_MODULE(_core, m) {
     m.def("scan_somatic_htslib", &py_scan_somatic_htslib,
           py::arg("tumor_bam"), py::arg("normal_bam"), py::arg("ref_fasta"),
           py::arg("intervals"), py::arg("threads") = 4);
+    m.def("collapse_microhaplotypes_htslib", &py_collapse_microhaplotypes_htslib,
+          py::arg("tumor_bam"), py::arg("normal_bam"), py::arg("ref_fasta"),
+          py::arg("seg_chroms"), py::arg("het_seg"), py::arg("het_pos"),
+          py::arg("het_t_dp"), py::arg("het_t_alt"), py::arg("threads") = 4);
 #else
     m.attr("HAVE_HTSLIB") = false;
 #endif

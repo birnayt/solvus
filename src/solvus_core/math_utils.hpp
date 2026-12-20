@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -57,12 +58,31 @@ inline double logsumexp_arr(const double* xs, int n) {
     return m + std::log(s);
 }
 
+// Infrastructure lookup table size (power of two) caching exact std::lgamma(double(n)) for integer arguments.
+inline constexpr int64_t kLgammaIntTableSize = 16384;
+
+inline const std::array<double, static_cast<std::size_t>(kLgammaIntTableSize)>& lgamma_int_table() noexcept {
+    static const std::array<double, static_cast<std::size_t>(kLgammaIntTableSize)> tbl = []() {
+        std::array<double, static_cast<std::size_t>(kLgammaIntTableSize)> t{};
+        for (int64_t i = 0; i < kLgammaIntTableSize; ++i) {
+            t[static_cast<std::size_t>(i)] = std::lgamma(static_cast<double>(i));
+        }
+        return t;
+    }();
+    return tbl;
+}
+
+inline double lgamma_int(int64_t n) noexcept {
+    if (n >= 0 && n < kLgammaIntTableSize) {
+        return lgamma_int_table()[static_cast<std::size_t>(n)];
+    }
+    return std::lgamma(static_cast<double>(n));
+}
+
 inline double log_binom_coeff(int64_t n, int64_t k) {
     if (k < 0 || k > n) return kNegInf;
     if (k == 0 || k == n) return 0.0;
-    return std::lgamma(static_cast<double>(n + 1))
-         - std::lgamma(static_cast<double>(k + 1))
-         - std::lgamma(static_cast<double>(n - k + 1));
+    return lgamma_int(n + 1) - lgamma_int(k + 1) - lgamma_int(n - k + 1);
 }
 
 inline double log_binom_pmf(int64_t k, int64_t n, double p) {
@@ -95,11 +115,41 @@ inline double log_betabinom(int64_t k, int64_t n, double alpha, double beta) {
     double dnr = static_cast<double>(n - k);
     double comb = 0.0;
     if (k > 0 && k < n) {
-        comb = std::lgamma(dn + 1.0) - std::lgamma(dk + 1.0) - std::lgamma(dnr + 1.0);
+        comb = lgamma_int(n + 1) - lgamma_int(k + 1) - lgamma_int(n - k + 1);
     }
     double t1 = (k > 0) ? (std::lgamma(dk + a) - std::lgamma(a)) : 0.0;
     double t2 = (k < n) ? (std::lgamma(dnr + b) - std::lgamma(b)) : 0.0;
     double t3 = std::lgamma(dn + ab) - std::lgamma(ab);
+    double out = comb + t1 + t2 - t3;
+    if (!std::isfinite(out)) {
+        return log_binom_pmf(k, n, a / ab);
+    }
+    return out;
+}
+
+// Exact log Beta-Binomial PMF reusing precomputed (a, b, ab, lgamma(a), lgamma(b), lgamma(ab)) and optional integer-ab lgamma.
+inline double log_betabinom_pre(
+    int64_t k, int64_t n,
+    double a, double b, double ab,
+    double lg_a, double lg_b, double lg_ab,
+    double t3_pre = std::numeric_limits<double>::quiet_NaN()
+) {
+    if (n <= 0) return 0.0;
+    if (k < 0) k = 0;
+    if (k > n) k = n;
+    double dn = static_cast<double>(n);
+    if (ab > 1e12 && ab > 1e8 * dn) {
+        return log_binom_pmf(k, n, a / ab);
+    }
+    double dk = static_cast<double>(k);
+    double dnr = static_cast<double>(n - k);
+    double comb = 0.0;
+    if (k > 0 && k < n) {
+        comb = lgamma_int(n + 1) - lgamma_int(k + 1) - lgamma_int(n - k + 1);
+    }
+    double t1 = (k > 0) ? (std::lgamma(dk + a) - lg_a) : 0.0;
+    double t2 = (k < n) ? (std::lgamma(dnr + b) - lg_b) : 0.0;
+    double t3 = std::isnan(t3_pre) ? (std::lgamma(dn + ab) - lg_ab) : t3_pre;
     double out = comb + t1 + t2 - t3;
     if (!std::isfinite(out)) {
         return log_binom_pmf(k, n, a / ab);
@@ -116,10 +166,10 @@ inline double log_dirmult3(int64_t c0, int64_t c1, int64_t c2,
     a1 = std::max(a1, tiny);
     a2 = std::max(a2, tiny);
     double as = a0 + a1 + a2;
-    double res = std::lgamma(static_cast<double>(n + 1))
-               - std::lgamma(static_cast<double>(c0 + 1))
-               - std::lgamma(static_cast<double>(c1 + 1))
-               - std::lgamma(static_cast<double>(c2 + 1))
+    double res = lgamma_int(n + 1)
+               - lgamma_int(c0 + 1)
+               - lgamma_int(c1 + 1)
+               - lgamma_int(c2 + 1)
                + std::lgamma(as) - std::lgamma(as + static_cast<double>(n));
     if (c0 > 0) res += std::lgamma(static_cast<double>(c0) + a0) - std::lgamma(a0);
     if (c1 > 0) res += std::lgamma(static_cast<double>(c1) + a1) - std::lgamma(a1);
@@ -139,14 +189,17 @@ inline double phred_to_err(int q) {
     return std::pow(10.0, -0.1 * static_cast<double>(q));
 }
 
-inline int base_to_idx(char c) {
-    switch (c) {
-        case 'A': case 'a': return 0;
-        case 'C': case 'c': return 1;
-        case 'G': case 'g': return 2;
-        case 'T': case 't': return 3;
-        default: return -1;
-    }
+inline int base_to_idx(char c) noexcept {
+    static constexpr std::array<int8_t, 256> kLut = []() {
+        std::array<int8_t, 256> t{};
+        t.fill(-1);
+        t[static_cast<std::size_t>('A')] = 0; t[static_cast<std::size_t>('a')] = 0;
+        t[static_cast<std::size_t>('C')] = 1; t[static_cast<std::size_t>('c')] = 1;
+        t[static_cast<std::size_t>('G')] = 2; t[static_cast<std::size_t>('g')] = 2;
+        t[static_cast<std::size_t>('T')] = 3; t[static_cast<std::size_t>('t')] = 3;
+        return t;
+    }();
+    return static_cast<int>(kLut[static_cast<unsigned char>(c)]);
 }
 
 inline char idx_to_base(int idx) {

@@ -19,7 +19,7 @@ pytestmark = pytest.mark.filterwarnings("error")
 
 
 def test_version_and_zero_knob_api():
-    assert solvus.__version__ == "0.3.1"
+    assert solvus.__version__ == "0.4.0"
     allowed = {
         "call_somatic": {
             "tumor_bam", "ref_fasta", "out_dir", "normal_bam", "region", "regions_bed",
@@ -971,3 +971,378 @@ def test_v031_diploid_baf_jitter_null_symmetric_sigma_p():
         assert res_py["purity"] == 0.0 and res_py["ploidy"] == 2.0 and not res_py["is_wgd"], f"py fallback: {res_py}"
     finally:
         pm._core = orig_core
+
+
+
+def test_v040_delta_lrr_shift_invariance_and_null_calibration():
+    """Global delta_lrr nuisance parameter absorbs additive LRR shifts symmetrically under H0 and H1."""
+    from scipy.stats import betabinom
+
+    # 1. Low-purity aneuploid tumor stays stable across additive LRR shifts in [-0.10, +0.10]
+    rng = np.random.default_rng(4041)
+    states = [(3, 0)] * 8 + [(2, 0)] * 10 + [(2, 1)] * 8 + [(2, 2)] * 8 + [(4, 0)] * 4 + [(1, 0)] * 2
+    nt = np.array([a + b for a, b in states], dtype=np.float64)
+    rho_t = 0.25
+    psi_t = float(nt.mean())
+    S = len(states)
+    base_lrr = np.log2(((1.0 - rho_t) * 2.0 + rho_t * nt) / ((1.0 - rho_t) * 2.0 + rho_t * psi_t)) + rng.normal(0.0, 0.012, S)
+    seg_w = np.full(S, 1.0e6, dtype=np.float64)
+    ss = np.repeat(np.arange(S, dtype=np.int32), 350)
+    dp = rng.poisson(45, size=ss.size).astype(np.int32)
+    nA = np.array([states[s][0] for s in ss], dtype=np.float64)
+    pm = ((1.0 - rho_t) + rho_t * nA) / ((1.0 - rho_t) * 2.0 + rho_t * nt[ss])
+    pv = np.where(rng.random(ss.size) < 0.5, pm, 1.0 - pm)
+    alt = betabinom.rvs(dp, pv * 300.0, (1.0 - pv) * 300.0, random_state=rng).astype(np.int32)
+
+    for shift in (-0.10, -0.07, 0.0, 0.07, 0.10):
+        res = solvus.infer_cnv_ploidy(base_lrr + shift, seg_w, ss, dp, alt, threads=4)
+        assert abs(res["purity"] - rho_t) < 0.03, f"shift={shift}: purity={res['purity']}"
+        assert abs(res["ploidy"] - psi_t) < 0.20, f"shift={shift}: ploidy={res['ploidy']} vs {psi_t}"
+        assert res["is_wgd"] is True, f"shift={shift}: lost WGD"
+        assert abs(res["delta_lrr"] - shift) < 0.06, f"shift={shift}: delta_lrr={res['delta_lrr']}"
+
+    # 2. Shifted overdispersed diploid null stays strictly diploid (no false positives)
+    null_lrr = rng.normal(0.0, 0.015, S)
+    null_dp = rng.poisson(45, size=ss.size).astype(np.int32)
+    null_alt = betabinom.rvs(null_dp, np.full(ss.size, 150.0), np.full(ss.size, 150.0), random_state=rng).astype(np.int32)
+    for shift in (-0.10, 0.0, 0.10):
+        rn = solvus.infer_cnv_ploidy(null_lrr + shift, seg_w, ss, null_dp, null_alt, threads=4)
+        assert rn["purity"] == 0.0 and rn["ploidy"] == 2.0, f"null shift={shift}: {rn['purity']}/{rn['ploidy']}"
+
+    # 3. Shifted LOH-free WGD stays exact
+    w_states = [(2, 2)] * 20 + [(3, 2)] * 12 + [(2, 1)] * 8
+    w_nt = np.array([a + b for a, b in w_states], dtype=np.float64)
+    w_psi, w_rho = float(w_nt.mean()), 0.60
+    w_lrr = np.log2(((1.0 - w_rho) * 2.0 + w_rho * w_nt) / ((1.0 - w_rho) * 2.0 + w_rho * w_psi)) + rng.normal(0.0, 0.02, len(w_states))
+    w_ss = np.repeat(np.arange(len(w_states), dtype=np.int32), 400)
+    w_nA = np.array([w_states[s][0] for s in w_ss])
+    w_nB = np.array([w_states[s][1] for s in w_ss])
+    w_hap = rng.integers(0, 2, w_ss.size)
+    w_p = ((1.0 - w_rho) + w_rho * np.where(w_hap == 0, w_nA, w_nB)) / ((1.0 - w_rho) * 2.0 + w_rho * (w_nA + w_nB))
+    w_dp = rng.poisson(50, w_ss.size).astype(np.int32)
+    w_alt = rng.binomial(w_dp, w_p).astype(np.int32)
+    vs = rng.integers(0, len(w_states), 600).astype(np.int32)
+    vdp = rng.poisson(60, 600).astype(np.int32)
+    vm = np.array([w_states[s][0] if rng.random() < 0.5 else 1 for s in vs])
+    valt = rng.binomial(vdp, (w_rho * vm) / ((1.0 - w_rho) * 2.0 + w_rho * w_nt[vs])).astype(np.int32)
+    for shift in (-0.07, 0.07):
+        rw = solvus.infer_cnv_ploidy(w_lrr + shift, np.full(len(w_states), 10.0), w_ss, w_dp, w_alt, snv_seg=vs, snv_dp_t=vdp, snv_alt_t=valt, threads=4)
+        assert abs(rw["purity"] - w_rho) < 0.03 and abs(rw["ploidy"] - w_psi) < 0.05 and rw["is_wgd"] is True
+
+
+def test_v040_exact_zero_drift_shuffle_invariance_large_segments():
+    """Exact 0.0 float drift across permutations for S > 64 segments, per-segment SNP cap, and SNVs."""
+    from solvus import ploidy as ploidy_mod
+
+    for S in (80, 150):
+        rng = np.random.default_rng(4050 + S)
+        palette = [(2, 1), (1, 0), (1, 1), (2, 0), (2, 2)]
+        states = [palette[i % len(palette)] for i in range(S)]
+        rho = 0.50
+        psi = float(np.mean([a + b for a, b in states]))
+        seg_lrr = np.array([
+            math.log2((rho * (a + b) + 2.0 * (1.0 - rho)) / (rho * psi + 2.0 * (1.0 - rho)))
+            for a, b in states
+        ], dtype=np.float64) + rng.normal(0.0, 0.01, S)
+        seg_w = rng.uniform(0.5e6, 2.0e6, S)
+        # Include segments exceeding per_seg_cap = max(500, 65536 // 64) = 1024 and a 0-SNP segment
+        seg_cnts = np.full(S, 120, dtype=np.int64)
+        seg_cnts[0] = 1300
+        seg_cnts[1] = 1250
+        seg_cnts[2] = 0
+        seg_w[2] = 0.0
+        s_seg = np.repeat(np.arange(S, dtype=np.int32), seg_cnts)
+        s_dp = rng.poisson(40, s_seg.size).astype(np.int32)
+        s_pm = np.array([
+            (rho * states[i][0] + (1.0 - rho)) / (rho * sum(states[i]) + 2.0 * (1.0 - rho))
+            for i in s_seg
+        ])
+        s_alt = rng.binomial(s_dp, np.where(rng.random(s_seg.size) < 0.5, s_pm, 1.0 - s_pm)).astype(np.int32)
+        v_choices = [i for i in range(S) if seg_w[i] > 0.0]
+        v_seg = rng.choice(v_choices, size=180).astype(np.int32)
+        v_dp = rng.poisson(60, v_seg.size).astype(np.int32)
+        v_f = np.array([rho * states[i][0] / (rho * sum(states[i]) + 2.0 * (1.0 - rho)) for i in v_seg])
+        v_alt = np.maximum(3, rng.binomial(v_dp, v_f)).astype(np.int32)
+
+        base = solvus.infer_cnv_ploidy(
+            seg_lrr, seg_w, s_seg, s_dp, s_alt,
+            snv_seg=v_seg, snv_dp_t=v_dp, snv_alt_t=v_alt, threads=1,
+        )
+        # 0-SNP segment breaks ties deterministically toward balanced copy number (never spurious LOH for even CN)
+        if base["total_cn"][2] == 2:
+            assert int(base["n_major"][2]) == 1 and int(base["n_minor"][2]) == 1
+        elif base["total_cn"][2] == 4:
+            assert int(base["n_major"][2]) == 2 and int(base["n_minor"][2]) == 2
+
+        base_off = np.zeros(S + 1, dtype=np.int64)
+        np.cumsum(np.bincount(s_seg, minlength=S), out=base_off[1:])
+        base_conc = ploidy_mod._estimate_baf_conc_pair(s_alt, s_dp, base_off, threads=1)
+
+        for perm_i in range(5):
+            ps = rng.permutation(S)
+            inv_ps = np.empty(S, dtype=np.int32)
+            inv_ps[ps] = np.arange(S, dtype=np.int32)
+            pk = rng.permutation(s_seg.size)
+            pv = rng.permutation(v_seg.size)
+            ns_seg = inv_ps[s_seg[pk]]
+            ns_dp = s_dp[pk]
+            ns_alt = s_alt[pk]
+            res = solvus.infer_cnv_ploidy(
+                seg_lrr[ps], seg_w[ps], ns_seg, ns_dp, ns_alt,
+                snv_seg=inv_ps[v_seg[pv]], snv_dp_t=v_dp[pv], snv_alt_t=v_alt[pv],
+                threads=4 if (perm_i % 2 == 1) else 1,
+            )
+            for key in ("purity", "dna_fraction", "ploidy", "wgd_posterior", "delta_lrr", "dll_null", "is_wgd", "n_clones", "clone_ccfs", "clone_weights"):
+                assert res[key] == base[key], f"S={S} perm={perm_i} {key}: {res[key]} != {base[key]}"
+            assert np.array_equal(res["n_major"], base["n_major"][ps])
+            assert np.array_equal(res["n_minor"], base["n_minor"][ps])
+            assert np.array_equal(res["total_cn"], base["total_cn"][ps])
+            assert np.array_equal(res["snv_ccf"], base["snv_ccf"][pv])
+            assert np.array_equal(res["snv_mult"], base["snv_mult"][pv])
+
+            ord_s = np.argsort(ns_seg, kind="mergesort")
+            p_off = np.zeros(S + 1, dtype=np.int64)
+            np.cumsum(np.bincount(ns_seg[ord_s], minlength=S), out=p_off[1:])
+            p_conc = ploidy_mod._estimate_baf_conc_pair(ns_alt[ord_s], ns_dp[ord_s], p_off, threads=1)
+            assert p_conc == base_conc, f"S={S} perm={perm_i} conc: {p_conc} != {base_conc}"
+
+
+def test_v040_precompute_baf_table_lut_parity():
+    """Per-depth lgamma lookup table in precompute_baf_table matches direct HMM evaluation to 1e-12."""
+    from solvus import _core
+
+    if _core is None:
+        pytest.skip("compiled _core unavailable")
+    rng = np.random.default_rng(4099)
+    pg = np.array([0.5, 0.501, 0.55, 0.72, 0.998, 1.0 - 1.0e-12], dtype=np.float64)
+    for conc in (0.0, 1.0e-6, 15.0, 250.0, 5000.0, 1.0e8):
+        for is_ph in (False, True):
+            for maxd in (60, 5000):
+                S = 4
+                dp = rng.integers(0, maxd, size=S * 80).astype(np.int32)
+                dp[0] = 0
+                alt = np.array([rng.integers(-2, int(d) + 3) for d in dp], dtype=np.int32)
+                ps = np.repeat(np.array([-1, 0, 1, 2], dtype=np.int64), 80) if is_ph else None
+                ph = rng.integers(0, 2, size=S * 80).astype(np.int8) if is_ph else None
+                off = np.array([0, 80, 80, 200, 320], dtype=np.int64)
+                t1 = _core.precompute_baf_table(alt, dp, ps, ph, off, pg, 0.02, conc, 1)
+                t4 = _core.precompute_baf_table(alt, dp, ps, ph, off, pg, 0.02, conc, 4)
+                assert np.array_equal(t1, t4)
+                ref_conc = 1.0e8 if conc <= 0.0 else conc
+                for s in range(S):
+                    lo, hi = int(off[s]), int(off[s + 1])
+                    ps_s = ps[lo:hi] if is_ph else np.zeros(hi - lo, dtype=np.int64)
+                    ph_s = ph[lo:hi] if is_ph else np.zeros(hi - lo, dtype=np.int8)
+                    for g, pm in enumerate(pg):
+                        ref = float(_core.phased_baf_loglik(alt[lo:hi], dp[lo:hi], ps_s, ph_s, float(pm), 0.02, ref_conc))
+                        rel = abs(float(t1[s, g]) - ref) / max(1.0, abs(ref))
+                        assert np.isfinite(t1[s, g]) and rel < 1.0e-12
+
+
+def test_hierarchical_baf_conc_separates_imbalance_from_overdispersion():
+    """Joint (conc, sigma_p) MLE avoids conflating sub-threshold segment imbalance with BB noise."""
+    from scipy.stats import betabinom
+    from solvus import ploidy as pm
+
+    S, m = 40, 500
+    s_seg = np.repeat(np.arange(S, dtype=np.int32), m)
+    off = np.arange(0, (S + 1) * m, m, dtype=np.int64)
+    rng = np.random.default_rng(2026)
+    s_dp = rng.poisson(60, S * m).astype(np.int32)
+    # Binomial low-purity segments (half p=0.50, half p=0.54) -> conc should stay near Binomial limit
+    seg_p = np.where(np.arange(S) % 2 == 0, 0.50, 0.54)
+    p_i = np.where(rng.random(S * m) < 0.5, seg_p[s_seg], 1.0 - seg_p[s_seg])
+    s_alt = rng.binomial(s_dp, p_i).astype(np.int32)
+    c_bin, cn_bin = pm._estimate_baf_conc_pair(s_alt, s_dp, off, threads=4)
+    assert c_bin == cn_bin
+    assert c_bin == 0.0 or c_bin > 2000.0, f"expected near-Binomial conc, got {c_bin}"
+    # True Beta-Binomial (conc=180) with segment imbalance -> recovers finite conc near 180
+    s_alt_bb = betabinom.rvs(s_dp, p_i * 180.0, (1.0 - p_i) * 180.0, random_state=rng).astype(np.int32)
+    c_bb, cn_bb = pm._estimate_baf_conc_pair(s_alt_bb, s_dp, off, threads=4)
+    assert c_bb == cn_bb
+    assert 100.0 <= c_bb <= 350.0, f"expected conc near 180, got {c_bb}"
+
+
+def test_standardized_gc_ridge_removes_quadratic_wave():
+    """Standardizing GC before ridge-regularized IRLS removes linear and quadratic depth waves."""
+    from solvus.somatic import _compute_bin_lrr
+
+    rng = np.random.default_rng(2027)
+    nb = 400
+    gc_frac = rng.uniform(0.32, 0.58, nb)
+    acgt = np.full(nb, 100_000, dtype=np.int64)
+    gc_bases = np.round(gc_frac * acgt).astype(np.int64)
+    x = (gc_frac - np.median(gc_frac)) / np.std(gc_frac)
+    true_lrr = 0.08 * x - 0.05 * (x * x) + rng.normal(0.0, 0.015, nb)
+    n_reads = np.full(nb, 20000, dtype=np.int64)
+    t_reads = np.maximum(1, np.round(n_reads * (2.0 ** true_lrr))).astype(np.int64)
+    bins = [(i // 10, "chr1", i * 100_000, (i + 1) * 100_000, int(t_reads[i]), int(n_reads[i]), int(gc_bases[i]), int(acgt[i])) for i in range(nb)]
+    raw_corr = float(np.std(true_lrr))
+    corr_lrr = _compute_bin_lrr(bins)
+    assert np.all(np.isfinite(corr_lrr))
+    assert float(np.std(corr_lrr)) < 0.025 < 0.3 * raw_corr
+    assert abs(float(np.corrcoef(corr_lrr, gc_frac)[0, 1])) < 0.08
+
+
+def test_cn_snv_bma_detects_low_purity_and_rejects_hypermutated_diploid_null():
+    """Equal-weight CN / CN+SNV BMA recovers 8% diploid tumors while rejecting hypermutated diploid nulls."""
+    S, m = 44, 600
+    states = [(1, 1)] * 20 + [(2, 1)] * 10 + [(1, 0)] * 8 + [(2, 0)] * 6
+    na = np.array([a for a, _ in states], dtype=np.int32)
+    nb = np.array([b for _, b in states], dtype=np.int32)
+    ct = (na + nb).astype(np.float64)
+    psi = float(np.mean(ct))
+    w = np.ones(S, dtype=np.float64)
+    s_seg = np.repeat(np.arange(S, dtype=np.int32), m)
+
+    # 8% diploid tumor with clonal SNVs (unphased)
+    rng = np.random.default_rng(2028)
+    rho = 0.08
+    ds = rho * ct + 2.0 * (1.0 - rho)
+    dg = rho * psi + 2.0 * (1.0 - rho)
+    lrr = np.log2(ds / dg) + rng.normal(0.0, 0.012, S)
+    pm_s = (rho * na + (1.0 - rho)) / ds
+    s_dp = rng.poisson(80, S * m).astype(np.int32)
+    s_alt = rng.binomial(s_dp, np.where(rng.random(S * m) < 0.5, pm_s[s_seg], 1.0 - pm_s[s_seg])).astype(np.int32)
+    v_seg = rng.integers(0, S, size=1000, dtype=np.int32)
+    v_dp = rng.poisson(80, 1000).astype(np.int32)
+    v_mult = np.where((na[v_seg] == 2) & (rng.random(1000) < 0.5), 2.0, 1.0)
+    v_alt = rng.binomial(v_dp, (rho * v_mult) / ds[v_seg]).astype(np.int32)
+    res_t = solvus.infer_cnv_ploidy(lrr, w, s_seg, s_dp, s_alt, snv_seg=v_seg, snv_dp_t=v_dp, snv_alt_t=v_alt, threads=4)
+    assert abs(res_t["purity"] - rho) < 0.02 and abs(res_t["ploidy"] - psi) < 0.08 and not res_t["is_wgd"]
+
+    # Hypermutated diploid null (2 clones + segment-level BAF jitter sigma_p=0.035)
+    for seed in (2029, 2030, 2031):
+        rn = np.random.default_rng(seed)
+        lrr_n = rn.normal(0.0, 0.015, S)
+        sp_n = np.clip(0.5 + np.abs(rn.normal(0.0, 0.035, S)), 0.5, 0.70)
+        dp_n = rn.poisson(50, S * m).astype(np.int32)
+        alt_n = rn.binomial(dp_n, np.where(rn.random(S * m) < 0.5, sp_n[s_seg], 1.0 - sp_n[s_seg])).astype(np.int32)
+        vs_n = rn.integers(0, S, size=1000, dtype=np.int32)
+        vd_n = rn.poisson(70, 1000).astype(np.int32)
+        vf_n = np.where(rn.random(1000) < 0.5, 0.08, 0.04)
+        va_n = rn.binomial(vd_n, vf_n).astype(np.int32)
+        keep = va_n >= 3
+        res_n = solvus.infer_cnv_ploidy(lrr_n, w, s_seg, dp_n, alt_n, snv_seg=vs_n[keep], snv_dp_t=vd_n[keep], snv_alt_t=va_n[keep], threads=4)
+        assert res_n["purity"] == 0.0 and res_n["ploidy"] == 2.0 and not res_n["is_wgd"], f"seed={seed}: {res_n}"
+
+
+def test_microhaplotype_collapse_deduplicates_fragments_and_is_deterministic(tmp_path):
+    """Normal-phased micro-haplotype collapse counts each tumor fragment once and matches 1t == 4t."""
+    import pysam
+    from solvus import _core
+
+    if not (getattr(_core, "HAVE_HTSLIB", False) and hasattr(_core, "collapse_microhaplotypes_htslib")):
+        pytest.skip("htslib micro-haplotype helper not compiled")
+
+    ref_seq = "A" * 500
+    ref_p = tmp_path / "ref.fa"
+    ref_p.write_text(f">chr1\n{ref_seq}\n", encoding="utf-8")
+    pysam.faidx(str(ref_p))
+
+    # Two linked het SNPs at pos0=100 (A/C) and pos0=120 (A/G), in cis (hap0: A-A, hap1: C-G)
+    # Plus one unlinked singleton het SNP at pos0=400 (A/T)
+    header = {"HD": {"VN": "1.6"}, "SQ": [{"LN": 500, "SN": "chr1"}]}
+
+    def _make_read(qn, start, seq_s, flag=0, mq=60):
+        a = pysam.AlignedSegment()
+        a.query_name = qn
+        a.query_sequence = seq_s
+        a.flag = flag
+        a.reference_id = 0
+        a.reference_start = start
+        a.mapping_quality = mq
+        a.cigar = ((0, len(seq_s)),)
+        a.query_qualities = pysam.qualitystring_to_array("I" * len(seq_s))
+        return a
+
+    def _write_bam(path, reads):
+        uns = path.with_suffix(".uns.bam")
+        with pysam.AlignmentFile(str(uns), "wb", header=header) as out:
+            for r in reads:
+                out.write(r)
+        pysam.sort("-o", str(path), str(uns))
+        pysam.index(str(path))
+        uns.unlink()
+
+    def _hap_seq(b100, b120):
+        s = list("A" * 60)
+        s[10] = b100  # pos0=100
+        s[30] = b120  # pos0=120
+        return "".join(s)
+
+    n_reads = []
+    for i in range(4):
+        n_reads.append(_make_read(f"nh0_{i}", 90, _hap_seq("A", "A")))
+        n_reads.append(_make_read(f"nh1_{i}", 90, _hap_seq("C", "G")))
+    nbam = tmp_path / "N.bam"
+    _write_bam(nbam, n_reads)
+
+    # Tumor: 6 hap0 spanning fragments (each covers both SNPs -> 6, not 12!),
+    # 3 hap1 spanning fragments, 2 hap1 single-SNP fragments (pos 100 only),
+    # 1 discordant fragment (A at 100, G at 120 -> discarded!).
+    # Total expected block: h0=6, h1=5, dp=11.
+    t_reads = []
+    for i in range(6):
+        t_reads.append(_make_read(f"th0_{i}", 90, _hap_seq("A", "A")))
+    for i in range(3):
+        t_reads.append(_make_read(f"th1_{i}", 90, _hap_seq("C", "G")))
+    for i in range(2):
+        s = list("A" * 15)
+        s[10] = "C"  # pos0=100 only
+        t_reads.append(_make_read(f"th1s_{i}", 90, "".join(s)))
+    t_reads.append(_make_read("tdisc", 90, _hap_seq("A", "G")))
+    tbam = tmp_path / "T.bam"
+    _write_bam(tbam, t_reads)
+
+    hseg = np.array([0, 0, 0], dtype=np.int32)
+    hpos = np.array([100, 120, 400], dtype=np.int64)
+    hdp = np.array([12, 10, 20], dtype=np.int32)
+    halt = np.array([5, 4, 9], dtype=np.int32)
+
+    r1 = _core.collapse_microhaplotypes_htslib(str(tbam), str(nbam), str(ref_p), ["chr1"], hseg, hpos, hdp, halt, 1)
+    r4 = _core.collapse_microhaplotypes_htslib(str(tbam), str(nbam), str(ref_p), ["chr1"], hseg, hpos, hdp, halt, 4)
+    assert all(np.array_equal(a, b) for a, b in zip(r1, r4))
+    assert r1[0].tolist() == [0, 0]
+    # Singleton at 400 kept verbatim (20, 9), followed by collapsed block (11, 5)
+    assert r1[1].tolist() == [20, 11]
+    assert r1[2].tolist() == [9, 5]
+
+def test_v040_structureless_gaussian_and_uniform_null():
+    """Structureless Gaussian LRR + Binomial(0.5) BAF + GC-independent bins produce zero spurious structure."""
+    from solvus import ploidy as pm, somatic as smod
+
+    rng = np.random.default_rng(2026)
+    n_bins = 200
+    chrs = np.array(["chr1"] * n_bins)
+    starts = np.arange(n_bins, dtype=np.int64) * 100_000
+    lrr = rng.normal(0.0, 0.04, n_bins)
+    # 5 het SNPs per bin, pure Binomial(0.5)
+    snp_bin = np.repeat(np.arange(n_bins, dtype=np.int32), 5)
+    snp_dp = rng.poisson(50, snp_bin.size).astype(np.int32)
+    snp_alt = rng.binomial(snp_dp, 0.5).astype(np.int32)
+    segs = pm.segment_bins_joint(chrs, starts, lrr, snp_bin, snp_dp, snp_alt)
+    assert len(segs) == 1, f"expected 0 spurious breakpoints (1 seg), got {len(segs)}"
+    # Multi-segment uniform Gaussian LRR (S=30) stays exact diploid 0.0/2.0/False
+    S = 30
+    s_lrr = rng.normal(0.0, 0.025, S)
+    s_seg = np.repeat(np.arange(S, dtype=np.int32), 200)
+    s_dp = rng.poisson(50, s_seg.size).astype(np.int32)
+    s_alt = rng.binomial(s_dp, 0.5).astype(np.int32)
+    res = solvus.infer_cnv_ploidy(s_lrr, np.ones(S), s_seg, s_dp, s_alt, threads=4)
+    assert res["purity"] == 0.0 and res["ploidy"] == 2.0 and not res["is_wgd"]
+    # Pure GC-independent uniform depth bins leave zero spurious GC trend
+    gc_frac = rng.uniform(0.32, 0.60, n_bins)
+    ac = np.full(n_bins, 80_000, dtype=np.int64)
+    gc_c = np.round(gc_frac * ac).astype(np.int64)
+    depth_bins = [("chr1", int(i * 100_000), int((i + 1) * 100_000), 0, 5000.0, 5000.0, int(gc_c[i]), int(ac[i])) for i in range(n_bins)]
+    corr = smod._compute_bin_lrr(depth_bins)
+    assert np.all(np.isfinite(corr)) and float(np.std(corr)) < 1.0e-6
+    # Structureless uniform-rate Poisson scCNV counts return 0 calls
+    n_c, n_ch, gpc = 60, 4, 80
+    g_chr = np.array([f"chr{c + 1}" for c in range(n_ch) for _ in range(gpc)])
+    g_pos = np.tile(np.arange(1, gpc + 1, dtype=np.int64) * 500_000, n_ch)
+    xq = rng.poisson(2.0, size=(n_c, n_ch * gpc)).astype(np.float32)
+    xr = rng.poisson(2.0, size=(n_c, n_ch * gpc)).astype(np.float32)
+    sc = solvus.call_sc_cnv(xq, xr, g_chr, g_pos)
+    assert len(sc["calls"]) == 0

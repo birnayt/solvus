@@ -284,51 +284,70 @@ inline float align_read_to_hap(
     const float gap_ext_hp = std::max(gap_ext, -0.693f); // gentler extension inside homopolymers >= 4
     const float n_score = -0.25f;
 
+    float* __restrict__ mp = sc.M_prev.data();
+    float* __restrict__ mc = sc.M_curr.data();
+    float* __restrict__ ip = sc.I_prev.data();
+    float* __restrict__ ic = sc.I_curr.data();
+    float* __restrict__ dp_v = sc.D_prev.data();
+    float* __restrict__ dc = sc.D_curr.data();
+    mp[width] = kNeg;
+    ip[width] = kNeg;
+    dp_v[width] = kNeg;
+    mc[width] = kNeg;
+    ic[width] = kNeg;
+    dc[width] = kNeg;
+
     for (int i = 1; i <= rlen; ++i) {
         const uint8_t rb = read_seq[i - 1];
-        const uint8_t rq = std::min<uint8_t>(63, read_qual[i - 1]);
+        const uint8_t rq = (read_qual[i - 1] < 63) ? read_qual[i - 1] : static_cast<uint8_t>(63);
         const float sm = pt.match[rq];
         const float sx = pt.mismatch[rq];
         const int j_base = center_offset + i - band_half;
+        const int d_lo = std::clamp(1 - j_base, 0, width);
+        const int d_hi = std::clamp(hlen + 1 - j_base, d_lo, width);
 
-        for (int d = 0; d < width; ++d) {
-            const int j = j_base + d; // haplotype column (1-based)
-            if (j < 1 || j > hlen) {
-                sc.M_curr[d] = kNeg;
-                sc.I_curr[d] = kNeg;
-                sc.D_curr[d] = kNeg;
-                continue;
-            }
-            const uint8_t hb = hap_seq[j - 1];
-            const float emit = (rb >= 4 || hb >= 4) ? n_score : ((rb == hb) ? sm : sx);
-            const float ge = (hap_hp != nullptr && hap_hp[j - 1] >= 4) ? gap_ext_hp : gap_ext;
-
-            // (i-1, j-1) has same band index d
-            const float from_diag = std::max(sc.M_prev[d], std::max(sc.I_prev[d], sc.D_prev[d]));
-            sc.M_curr[d] = from_diag + emit;
-
-            // Insertion in read: from (i-1, j) -> band index d+1 in prev row
-            float ins = kNeg;
-            if (d + 1 < width) {
-                ins = std::max(sc.M_prev[d + 1] + gap_open, sc.I_prev[d + 1] + ge);
-            }
-            sc.I_curr[d] = ins;
-
-            // Deletion in read: from (i, j-1) -> band index d-1 in curr row
-            float del = kNeg;
-            if (d > 0) {
-                del = std::max(sc.M_curr[d - 1] + gap_open, sc.D_curr[d - 1] + ge);
-            }
-            sc.D_curr[d] = del;
+        for (int d = 0; d < d_lo; ++d) {
+            mc[d] = kNeg;
+            ic[d] = kNeg;
+            dc[d] = kNeg;
         }
-        sc.M_prev.swap(sc.M_curr);
-        sc.I_prev.swap(sc.I_curr);
-        sc.D_prev.swap(sc.D_curr);
+        // Independent M and I updates across band columns (vectorizable, bit-identical)
+        if (d_lo < d_hi) {
+            const uint8_t* hseq_p = hap_seq + (j_base - 1);
+            const uint8_t* hhp_p = (hap_hp != nullptr) ? (hap_hp + (j_base - 1)) : nullptr;
+            for (int d = d_lo; d < d_hi; ++d) {
+                const uint8_t hb = hseq_p[d];
+                const float emit = (rb >= 4 || hb >= 4) ? n_score : ((rb == hb) ? sm : sx);
+                const float ge = (hhp_p != nullptr && hhp_p[d] >= 4) ? gap_ext_hp : gap_ext;
+                const float from_diag = std::max(mp[d], std::max(ip[d], dp_v[d]));
+                mc[d] = from_diag + emit;
+                ic[d] = std::max(mp[d + 1] + gap_open, ip[d + 1] + ge);
+            }
+            // Sequential D recurrence along d
+            if (d_lo == 0) {
+                dc[0] = kNeg;
+            }
+            const int d_del_start = (d_lo == 0) ? 1 : d_lo;
+            float prev_d = (d_del_start > 0) ? dc[d_del_start - 1] : kNeg;
+            for (int d = d_del_start; d < d_hi; ++d) {
+                const float ge = (hhp_p != nullptr && hhp_p[d] >= 4) ? gap_ext_hp : gap_ext;
+                prev_d = std::max(mc[d - 1] + gap_open, prev_d + ge);
+                dc[d] = prev_d;
+            }
+        }
+        for (int d = d_hi; d < width; ++d) {
+            mc[d] = kNeg;
+            ic[d] = kNeg;
+            dc[d] = kNeg;
+        }
+        std::swap(mp, mc);
+        std::swap(ip, ic);
+        std::swap(dp_v, dc);
     }
 
     float best = kNeg;
     for (int d = 0; d < width; ++d) {
-        best = std::max(best, std::max(sc.M_prev[d], std::max(sc.I_prev[d], sc.D_prev[d])));
+        best = std::max(best, std::max(mp[d], std::max(ip[d], dp_v[d])));
     }
     return best;
 }

@@ -1,6 +1,6 @@
-# SOLVUS v0.3.1 — Constant-Cliff Sensitivity Audit (C3)
+# SOLVUS v0.4.0 — Constant-Cliff Sensitivity Audit (C3)
 
-**Package:** `solvus` `0.3.1` (Apache-2.0) · **Source SHA-256:** `17b05e38d4cd50a7cbe1344353fea68648a2078433a21d123d6f3558f2bb6523`
+**Package:** `solvus` `0.4.0` (Apache-2.0) · **Source SHA-256:** `7ac9e3d124354be684f43c2b7015e01016fa6baeedfb4f1da5824b7f1f4f17d0`
 **Scope:** Empirical `0.5x / 1x / 2x` perturbation audit of key scalar modeling constants in `src/solvus_core/` and `python/solvus/`, paired with automated `gate_constant_inventory.py` scanning (`0 FAIL`, `20` pre-existing `WARN` documented in Section 3).
 
 ---
@@ -43,7 +43,7 @@ Swept on development datasets (`spp50_20` SNV F1, `ffpe24_null` SNV FP, `traps` 
 
 ## 2B. CNV, Ploidy, WGD & Clonal CCF Constants (`python/solvus/ploidy.py`)
 
-Live `0.5x / 1x / 2x` sweep across 5 cached real development panels (`panel_100`, `panel_50`, `panel_20`, `panel_null`, `mix_75_n1`) plus the polymorphic 15 Mb null (`seg_poly_null_15m`):
+Baseline `v0.3.0` live `0.5x / 1x / 2x` sweep across 5 cached real development panels (superseded for changed constants in Section 2D below) (`panel_100`, `panel_50`, `panel_20`, `panel_null`, `mix_75_n1`) plus the polymorphic 15 Mb null (`seg_poly_null_15m`):
 
 | Constant | Value (`0.5x / 1x / 2x`) | Class | Live Sweep (`panel_100 pl/K`, `panel_20 pl`, `mix_75 pl`, `panel_null fDNA`, `poly_null rho`) |
 | --- | --- | --- | --- |
@@ -51,15 +51,12 @@ Live `0.5x / 1x / 2x` sweep across 5 cached real development panels (`panel_100`
 | `_OUTLIER_FRAC` | `0.01 / 0.02 / 0.04` | `HARMLESS_FLAT` | Identical across all 3: `2.925/2`, `2.500`, `2.704`, `0.000`, `0.000` |
 | `_HOMDEL_PRIOR_W` | `0.01 / 0.02 / 0.04` | `HARMLESS_FLAT` | Identical across all 3: `2.925/2`, `2.500`, `2.704`, `0.000`, `0.000` |
 | `_NULL_BIC_PARAMS` | `2.5 / 5.0 / 10.0` | `DERIVED` / `HARMLESS_FLAT` | 5 global `H1` parameters `(rho, psi, sigma_seg, sigma_p, conc/class)`. Identical across all 3: `2.925/2`, `2.500`, `2.704`, `0.000`, `0.000` |
-| `_CONC_MIN` | `17.5 / 35.0 / 70.0` | `EMPIRICAL` (`HARMLESS_FLAT` on nulls) | `panel_100`: `2.981/2`, `2.925/2`, `3.019/2` (binding near `36.4` on `panel_100`); `p20`/`m75`/`pn`/`poly` identical (`2.500`, `2.704`, `0.000`, `0.000`) |
 | `_SIGMA_LRR_FLOOR` | `0.002 / 0.004 / 0.008` | `NUMERICAL` / `HARMLESS_FLAT` | Identical across all 3: `2.925/2`, `2.500`, `2.704`, `0.000`, `0.000` |
 | `_OUTLIER_T_DF` | `1.5 / 3.0 / 6.0` | `HARMLESS_FLAT` | Identical across all 3: `2.925/2`, `2.500`, `2.704`, `0.000`, `0.000` |
-| `_LOG_W0X` (`w0x` prob) | `0.50 / 0.75 / 0.90` | `HARMLESS_FLAT` | Mild undoubled-vs-WGD prior (swept in `(0, 1)` since `2 * 0.75 > 1`). Identical across all 3: `2.925/2`, `2.500`, `2.704`, `0.000`, `0.000` |
+| `_LOG_W0X` (`w0x` prob) | `0.50 / 0.75 / 0.90` | `HARMLESS_FLAT` (note `0.50` drops borderline `spp50_panel_10` `10.08 -> 9.67`) | Mild undoubled-vs-WGD prior (swept in `(0, 1)` since `2 * 0.75 > 1`). Identical across all 3: `2.925/2`, `2.500`, `2.704`, `0.000`, `0.000` |
 | `_CONC_MAX` | `5000.0` | `NUMERICAL` | Upper bound for bounded Brent Beta-Binomial concentration search (`0` = Binomial). |
 | `_SIGMA_P_GRID` | `(0, .004, .008, .014, .022, .035, .055)` | `INFRA/TILE` | Quadrature grid for segment-level reflected-Gaussian BAF random effect. |
-| `conc_null` acceptance `b0 - 0.5` | `0.5` nats | `EMPIRICAL` | `2 * dll > 1.0` (`0.5` nats = half of 1-parameter AIC `1.0` nat before adopting Beta-Binomial over Binomial). |
 | VDM directional-derivative stop | `0.015` | `NUMERICAL` | Stopping threshold for Vertex Direction Method subclone addition (`ploidy.py:717`). |
-| Brent iteration caps (`_estimate_baf_conc_pair`) | `10`, `6` | `INFRA/TILE` | Bounded Brent budgets for `conc_null` and profile-BIC `conc` refinement (`xatol = 0.04`). |
 | `_estimate_baf_conc_pair` sample budget | `64` segs, `max(500, 65536 // n_good)` | `INFRA/TILE` | Caps runtime on mega-fragmented WGS; no subsampling below 64 segments / 65,536 SNPs. |
 | Clonal EM `max_iter` | `2000` (ranking `200`) | `INFRA/TILE` | Iteration cap for missing-data left-truncated clonal CCF EM (`|ll - prev_ll| < 1e-4`). |
 | PELT `min_seg`, `pen_mult`, `gap_bp` | `2`, `4.0 * log(N)`, `1e6` | `HARMLESS_FLAT` | 2-channel mBIC piecewise-constant segmentation (unchanged from v0.2.0). |
@@ -90,9 +87,32 @@ Live `0.5x / 1x / 2x` sweep across 5 cached real development panels (`panel_100`
 
 ---
 
+
+## 2D. New & Updated v0.4.0 Constants (Live Sweeps on Combined Nested Null)
+
+| Constant | Location | Value | Class | Derivation / `0.5x / 1x / 2x` Sweep |
+| --- | --- | --- | --- | --- |
+| `kPmLo`, `kPmHi` | `src/solvus_core/ploidy_hmm.cpp:199,222` | `0.5`, `1.0 - 1.0e-12` | `DERIVED` (`EXEMPT`) | Folded major-allele fraction domain `[0.5, 1)` inside the exact `std::lgamma` LUT (`std::clamp`). |
+| `kSwLo`, `kSwHi` | `src/solvus_core/ploidy_hmm.cpp:232` | `1.0e-12`, `0.5` | `DERIVED` (`EXEMPT`) | Phased-HMM switch-error probability domain `(0, 0.5]` (`0.5` = unphased independence; `std::clamp`). |
+| `kLutMaxDepth`, `kLutMaxEntries` | `src/solvus_core/ploidy_hmm.cpp` | `4096`, `2_000_000` | `INFRA/TILE` (`EXEMPT`) | Exact `std::lgamma` LUT memory cap with direct `std::lgamma` fallback above (`2.7e-13` max rel err across depths up to `4,096`). |
+| `_SIGMA_DELTA_LRR` | `python/solvus/ploidy.py` | `0.12` | `HARMLESS_FLAT` (`EMPIRICAL`) | Gaussian prior SD on symmetric global LRR offset `delta_lrr` (~8.7% depth shift, shared by `H0` and `H1`). Swept `0.06 / 0.12 / 0.24`: `0/10, 0/10, 0/10` FP on `sp=0.035` BAF-jitter null; identical `panel_100/50/20/mix_75` ploidy (`2.962/2.667/2.574/2.759` pre-microhap) and `0.0040/0.0040/0.0039` MAE. |
+| `_DELTA_LRR_BOUND`, `_DELTA_COARSE_OFFSETS` | `python/solvus/ploidy.py` | `0.5`, `(-0.16..+0.16)` | `INFRA/TILE` (`EXEMPT`) | Bounded offset search window (`> 4 * _SIGMA_DELTA_LRR`) and 5-point coarse grid around sample depth center. |
+| `_CONC_MIN` | `python/solvus/ploidy.py` | `15.0` (was `35.0`) | `HARMLESS_FLAT` (`EMPIRICAL`) | Lowered so pure/high-imbalance tumors reach interior MLE instead of clamping. Swept `7.5 / 15.0 / 30.0`: `0/10, 0/10, 0/10` FP on `sp=0.035` null; identical `panel_100/50/20/mix_75`. |
+| `_SIGMA_P_CONC_GRID` | `python/solvus/ploidy.py` | `_SIGMA_P_GRID + (0.09, 0.16, 0.30)` | `HARMLESS_FLAT` (`EMPIRICAL`) | Extended segment-SD grid for hierarchical `(conc, sigma_p)` MLE (prevents sub-threshold imbalance from inflating overdispersion). Tail scale `0.5x / 1x / 2x`: identical `dll = +11.14 / +11.14 / +11.14` on DEV `50x 10%` mix. |
+| `_BAF_P_GRID` | `python/solvus/ploidy.py` | `linspace(0.5, 0.998, 100)` | `INFRA/TILE` (`EXEMPT`, resolution-sensitive at borderline `10%`) | Quadrature grid for BAF log-likelihood table. At half resolution (`50` pts), borderline `spp50_panel_10` drops `10.08 -> 5.71` (`0` real nulls move); queued for adaptive quadrature in `v0.5.0`. |
+| `_BAF_CONC_P_GRID` | `python/solvus/ploidy.py` | `linspace(0.5, 0.998, 40)` | `INFRA/TILE` (`EXEMPT`) | Quadrature grid for hierarchical `(conc, sigma_p)` MLE (`n=40` and `n=80` converge: `dll +11.14` vs `+10.81`). |
+| `_SIGMA_P_GRID` (re-swept on nested null) | `python/solvus/ploidy.py` | `(0.0..0.055)` | `CLIFF/HEURISTIC` (`ACCEPTED` for v0.4.0 review; open, queued `v0.5.0`) | Rebuilt `_BAF_KERNELS` across `0.5x / 1x / 2x`: `sp=0.035` null `0/20, 0/20, 0/20`; extreme `sp=0.10` null `15/20, 0/20, 0/20` (top `0.055` bounds absorbable segment-level BAF jitter; honestly reclassified from `INFRA/TILE`). |
+| `_NULL_BIC_PARAMS` (re-swept on nested null) | `python/solvus/ploidy.py` | `5.0` | `HARMLESS_FLAT` | Conservative full-model BIC DOF penalty (`rho, psi, sigma_seg, sigma_p, conc`; note the strict nested difference `H1 \ H0` is 2 parameters `(rho, psi)`). Swept `2.5 / 5.0 / 10.0`: `0/20, 0/20, 0/20` on `sp=0.035` null (note prior audit observed `5/80` at `2.5` across wider jitter families). |
+| `kMinMapq`, `kMinBq`, `kMinBlockDp`, `kMinLinks` | `src/solvus_core/bam_scanner.hpp` (`detail_microhap`) | `30`, `20`, `8`, `2` | `DERIVED` / `EXEMPT` | Reuses existing `n_clean_cnt` / het-SNP quality & depth floors; `kMinLinks = 2` requires `>= 2` concordant normal fragments with zero discordance to reject single-read/chimeric links. |
+| `kMaxSpanBp`, `kSplitGapBp`, `kHardSpanBp` | `src/solvus_core/bam_scanner.hpp` (`detail_microhap`) | `2e6`, `1e4`, `8e6` | `INFRA/TILE` (`EXEMPT`) | Bounded-RAM window splitting for `collapse_microhaplotypes_htslib` (100% deterministic `1t == 4t`). |
+| `kTileBp`, `kTileCarryPad`, `kMaxTileCacheBytes`, `kMaxRealignBucketReads`, `kInitRing`, `kInitP1Ring`, `kLgammaIntTableSize` | `src/solvus_core/{bam_scanner,math_utils}.hpp` | `8192`, `256`, `8 MiB`, `2048`, `16384`, `16384`, `16384` | `INFRA/TILE` (`EXEMPT`) | Tiled-streaming / cache / LUT sizing constants. Simultaneously scaled `0.5x / 2x`: **100% byte-identical** VCF, `segments.tsv`, and `summary.json` across `fd_chr20_10m`, `ctdna`, `large_indel`, and `sv_indel_300_1500`. |
+
+**Removed in v0.4.0:** `b0 - 0.5` hard-BIC per-segment concentration gate and `conc_null` asymmetry (replaced by the outlier-robust hierarchical joint `(conc, sigma_p)` `H0` MLE at shared `conc`); `cand_modes[:8]` arbitrary candidate-mode cap before SNV ranking.
+**Shared `KEPT_CLIFFS.md` rows remaining:** `0` (both legacy `v0.2.0` rows resolved). **New `v0.4.0` sensitivity item queued for `v0.5.0`:** `_SIGMA_P_GRID` (`CLIFF/HEURISTIC` at `0.5x` on extreme `sp=0.10` synthetic null; `0` real nulls move), plus `_BAF_P_GRID` / `_LOG_W0X` borderline `10%` margin sensitivity noted above.
+
 ## 3. Pre-Existing `gate_constant_inventory.py` Warnings (20 Total, `0 FAIL`)
 
-Running `gate_constant_inventory.py` returns **`fail: 0`** across no-base, `HEAD`, `v0.2.0`, and `v0.1.0`, with 20 pre-existing `C3_MAGIC_CLAMP` warnings (all benign numerical/probability bounds from v0.1.0):
+Running `gate_constant_inventory.py` returns **`fail: 0`** across no-base, `HEAD`, `v0.2.0`, and `v0.1.0`, with `23` advisory `WARN` findings (C3_ACCEPTED_CLIFF: 1, C3_EMPIRICAL_CONSTANT: 6, C3_MAGIC_CLAMP: 15, C3_UNDOCUMENTED_NAMED_CONSTANT: 1; `0` `FAIL` across all base refs):
 - `src/solvus_core/bindings.cpp` (1): `:134` `max(..., 0.001)` (switch-error/rate floor).
 - `src/solvus_core/haplotype_realign.hpp` (3): `:22` `clamp(q, 2, 50)` (Phred table bounds); `:284` `max(..., -0.693)` (`-ln 2` log-likelihood bound).
 - `src/solvus_core/models.hpp` (3): `:505` `clamp(rep_bin, 0, 3)` (4-bin array index); `:869` `clamp(..., 0.999999)` (posterior ceiling); `:881` `clamp(..., -1000000)` (finite log-BF floor).
@@ -128,4 +148,4 @@ Running `gate_constant_inventory.py` returns **`fail: 0`** across no-base, `HEAD
 | `src/solvus_core/models.hpp` | `bm`, `em`, `log_bf`, `exp` guards | `0.001`, `0.1`, `1000000`, `-700`, `700` | `NUMERICAL` | Pre-existing IEEE-754 exp/log/division overflow-underflow guards |
 
 
-*Summary:* `0` `CLIFF/HEURISTIC` constants remain among all swept scalar modeling constants; all 20 pre-existing clamp warnings are listed in Section 3.
+*Summary:* 1 newly flagged `CLIFF/HEURISTIC` (`_SIGMA_P_GRID` at `0.5x` on extreme `sp=0.10` null) is queued for `v0.5.0` alongside `_BAF_P_GRID` resolution sensitivity; all advisory warnings (`23` total, `0` `FAIL`) are accounted for in Section 3.

@@ -230,7 +230,7 @@ def build_vcf_v43(contigs: list[tuple[str, int]], records: list[dict[str, Any]])
     """Format deterministic VCF v4.3 text."""
     lines = [
         "##fileformat=VCFv4.3",
-        "##source=SOLVUSv0.3.1",
+        "##source=SOLVUSv0.4.0",
     ]
     for cname, clen in contigs:
         lines.append(f"##contig=<ID={cname},length={clen}>")
