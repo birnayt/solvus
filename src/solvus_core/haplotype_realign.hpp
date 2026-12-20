@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -20,8 +21,8 @@ struct PhredTable {
         for (int q = 0; q < 64; ++q) {
             const int qc = std::clamp(q, 2, 50);
             const double e = std::pow(10.0, -static_cast<double>(qc) / 10.0);
-            match[static_cast<size_t>(q)] = static_cast<float>(std::log1p(-e));
-            mismatch[static_cast<size_t>(q)] = static_cast<float>(std::log(e / 3.0));
+            match[static_cast<std::size_t>(q)] = static_cast<float>(std::log1p(-e));
+            mismatch[static_cast<std::size_t>(q)] = static_cast<float>(std::log(e / 3.0));
         }
     }
 };
@@ -74,14 +75,14 @@ inline ClipIndelHit resolve_right_clip_indel(
         bool seed_ok = true;
         for (int i = 0; i < seed; ++i) {
             const char cb = clip[i];
-            const char rb = ref[static_cast<size_t>(p + i)];
+            const char rb = ref[static_cast<std::size_t>(p + i)];
             if (cb == 'N' || rb == 'N' || cb != rb) { seed_ok = false; break; }
         }
         if (!seed_ok) continue;
         int m = seed;
         for (int i = seed; i < chk; ++i) {
             const char cb = clip[i];
-            if (cb != 'N' && cb == ref[static_cast<size_t>(p + i)]) ++m;
+            if (cb != 'N' && cb == ref[static_cast<std::size_t>(p + i)]) ++m;
         }
         if (m * 10 >= chk * 9) {
             ++n_hits;
@@ -100,14 +101,14 @@ inline ClipIndelHit resolve_right_clip_indel(
             bool seed_ok = true;
             for (int i = 0; i < kClipSeedLen; ++i) {
                 const char cb = clip[ilen + i];
-                const char rb = ref[static_cast<size_t>(rpos_after + i)];
+                const char rb = ref[static_cast<std::size_t>(rpos_after + i)];
                 if (cb == 'N' || rb == 'N' || cb != rb) { seed_ok = false; break; }
             }
             if (!seed_ok) continue;
             int m = kClipSeedLen;
             for (int i = kClipSeedLen; i < chk; ++i) {
                 const char cb = clip[ilen + i];
-                if (cb != 'N' && cb == ref[static_cast<size_t>(rpos_after + i)]) ++m;
+                if (cb != 'N' && cb == ref[static_cast<std::size_t>(rpos_after + i)]) ++m;
             }
             if (m * 10 >= chk * 9) {
                 ++n_hits;
@@ -143,14 +144,14 @@ inline ClipIndelHit resolve_left_clip_indel(
         bool seed_ok = true;
         for (int i = 1; i <= seed; ++i) {
             const char cb = clip[slen - i];
-            const char rb = ref[static_cast<size_t>(rend - i)];
+            const char rb = ref[static_cast<std::size_t>(rend - i)];
             if (cb == 'N' || rb == 'N' || cb != rb) { seed_ok = false; break; }
         }
         if (!seed_ok) continue;
         int m = seed;
         for (int i = seed + 1; i <= chk; ++i) {
             const char cb = clip[slen - i];
-            if (cb != 'N' && cb == ref[static_cast<size_t>(rend - i)]) ++m;
+            if (cb != 'N' && cb == ref[static_cast<std::size_t>(rend - i)]) ++m;
         }
         if (m * 10 >= chk * 9) {
             ++n_hits;
@@ -169,14 +170,14 @@ inline ClipIndelHit resolve_left_clip_indel(
             bool seed_ok = true;
             for (int i = 1; i <= kClipSeedLen; ++i) {
                 const char cb = clip[flank_len - i];
-                const char rb = ref[static_cast<size_t>(rpos_start - i)];
+                const char rb = ref[static_cast<std::size_t>(rpos_start - i)];
                 if (cb == 'N' || rb == 'N' || cb != rb) { seed_ok = false; break; }
             }
             if (!seed_ok) continue;
             int m = kClipSeedLen;
             for (int i = kClipSeedLen + 1; i <= chk; ++i) {
                 const char cb = clip[flank_len - i];
-                if (cb != 'N' && cb == ref[static_cast<size_t>(rpos_start - i)]) ++m;
+                if (cb != 'N' && cb == ref[static_cast<std::size_t>(rpos_start - i)]) ++m;
             }
             if (m * 10 >= chk * 9) {
                 ++n_hits;
@@ -207,14 +208,14 @@ inline char decode_base(uint8_t b) noexcept {
 
 // Compute homopolymer run length at each haplotype position (for locally adjusted gap-extend).
 inline std::vector<uint8_t> homopolymer_runs(const std::string& hap) {
-    const size_t n = hap.size();
+    const std::size_t n = hap.size();
     std::vector<uint8_t> run(n, 1);
-    size_t i = 0;
+    std::size_t i = 0;
     while (i < n) {
-        size_t j = i + 1;
+        std::size_t j = i + 1;
         while (j < n && hap[j] == hap[i]) ++j;
-        const uint8_t len = static_cast<uint8_t>(std::min<size_t>(255, j - i));
-        for (size_t k = i; k < j; ++k) run[k] = len;
+        const uint8_t len = static_cast<uint8_t>(std::min<std::size_t>(255, j - i));
+        for (std::size_t k = i; k < j; ++k) run[k] = len;
         i = j;
     }
     return run;
@@ -244,7 +245,7 @@ inline float align_read_to_hap(
     if (rlen <= 0 || hlen <= 0) return 0.0f;
     const float kNeg = -1e18f;
     const int width = 2 * band_half + 1;
-    const size_t wsz = static_cast<size_t>(width + 2);
+    const std::size_t wsz = static_cast<std::size_t>(width + 2);
     if (sc.M_prev.size() < wsz) {
         sc.M_prev.assign(wsz, kNeg);
         sc.M_curr.assign(wsz, kNeg);
@@ -348,7 +349,7 @@ inline void normalize_variant(
             if (ref_a.empty() || alt_a.empty()) {
                 if (pos0 > ref_start) {
                     --pos0;
-                    const char prev = ref_slice[static_cast<size_t>(pos0 - ref_start)];
+                    const char prev = ref_slice[static_cast<std::size_t>(pos0 - ref_start)];
                     ref_a.insert(ref_a.begin(), prev);
                     alt_a.insert(alt_a.begin(), prev);
                 } else {

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 
 #ifdef _OPENMP
@@ -10,6 +11,7 @@
 #endif
 
 namespace solvus::hmm {
+using std::size_t;
 using solvus::log_betabinom;
 using solvus::logsumexp2;
 constexpr double kLogHalf = -0.693147180559945309417;

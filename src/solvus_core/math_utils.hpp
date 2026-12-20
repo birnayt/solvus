@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 
@@ -175,10 +176,10 @@ inline uint64_t splitmix64(uint64_t x) noexcept {
     return x ^ (x >> 31);
 }
 
-inline Hash128 hash_bytes_128(const char* data, size_t len) noexcept {
+inline Hash128 hash_bytes_128(const char* data, std::size_t len) noexcept {
     uint64_t a = 14695981039346656037ULL ^ static_cast<uint64_t>(len);
     uint64_t b = 0xcbf29ce484222325ULL ^ (static_cast<uint64_t>(len) * 0x9e3779b97f4a7c15ULL);
-    for (size_t i = 0; i < len; ++i) {
+    for (std::size_t i = 0; i < len; ++i) {
         uint8_t c = static_cast<uint8_t>(data[i]);
         a ^= c;
         a *= 1099511628211ULL;
