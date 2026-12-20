@@ -1,6 +1,6 @@
-# SOLVUS v0.3.0 — Constant-Cliff Sensitivity Audit (C3)
+# SOLVUS v0.3.1 — Constant-Cliff Sensitivity Audit (C3)
 
-**Package:** `solvus` `0.3.0` (Apache-2.0) · **Source SHA-256:** `4028f8d8c521ab7a47157d4be4fac4816eb344f461ee7590864ae4f12a628c7c`
+**Package:** `solvus` `0.3.1` (Apache-2.0) · **Source SHA-256:** `17b05e38d4cd50a7cbe1344353fea68648a2078433a21d123d6f3558f2bb6523`
 **Scope:** Empirical `0.5x / 1x / 2x` perturbation audit of key scalar modeling constants in `src/solvus_core/` and `python/solvus/`, paired with automated `gate_constant_inventory.py` scanning (`0 FAIL`, `20` pre-existing `WARN` documented in Section 3).
 
 ---
@@ -73,9 +73,9 @@ Live `0.5x / 1x / 2x` sweep across 5 cached real development panels (`panel_100`
 
 | File | Constant / Bound | Value | Class | Notes / Ablation |
 | --- | --- | --- | --- | --- |
-| `src/solvus_core/bam_scanner.hpp` | `kIndelEpsFloor` | `2.0e-6` (`2e-06`) | `EMPIRICAL` | Q30 indel error lower bound. Ablation (`5e-6 / 2e-6 / 1e-6`): `giab_20` indel F1 `0.3491 / 0.3714 / 0.3772`; `fd_chr20_null_full` indel FP `0 / 0 / 1`. |
+| `src/solvus_core/bam_scanner.hpp` | `kIndelEpsFloor` | `2.0e-6` (`2e-06`) | `EMPIRICAL` (`ACCEPTED`) | Q30 indel error lower bound. Ablation (`5e-6 / 2e-6 / 1e-6`): `giab_20` indel F1 `0.3491 / 0.3714 / 0.3772`; `fd_chr20_null_full` indel FP `0 / 0 / 1`. |
 | `src/solvus_core/bam_scanner.hpp` | `kIndelEpsNormalFloor` | `5.0e-5` (`5e-05`) | `HARMLESS_FLAT` | Conservative matched-normal indel error floor for germline/shared likelihood stability. |
-| `src/solvus_core/bam_scanner.hpp` | `rep_snv_kappa[3]` | `15.0` | `EMPIRICAL` | Retained fixed (fitting raised it to `~130` and added `+2` SNV FPs on `ffpe24_gz`, `+1` on `fd_chr20_full`). |
+| `src/solvus_core/bam_scanner.hpp` | `rep_snv_kappa[3]` | `15.0` | `EMPIRICAL` (`ACCEPTED`) | Retained fixed (fitting raised it to `~130` and added `+2` SNV FPs on `ffpe24_gz`, `+1` on `fd_chr20_full`). |
 | `src/solvus_core/bam_scanner.hpp` | `pi_g_indel` | `0.08 * pi_germ_het` | `PHYSICAL` | Approximate human germline indel-to-SNV ratio (`~8%`) inside 3-component RT-BB MAP (`bam_scanner.hpp:1835`). |
 | `src/solvus_core/bam_scanner.hpp` | 3-comp RT-BB shared prior | `BB(0.8, 3.0)` (`pi_sh` grid) | `EMPIRICAL` | Prevents shared germline/mapping indel hotspots from collapsing `kappa_ins`/`kappa_del` (`bam_scanner.hpp:219, 232`). |
 | `src/solvus_core/bam_scanner.hpp` | `isize_median` clamp | `80`, `1500` | `PHYSICAL` | Short-read paired-end fragment-size median range (bp); `kIsizeBins = 500` x 4 bp. |
@@ -83,8 +83,8 @@ Live `0.5x / 1x / 2x` sweep across 5 cached real development panels (`panel_100`
 | `src/solvus_core/bam_scanner.hpp` | `isize_pad` clamp | `400`, `1500` | `INFRA/TILE` | Query padding (bp) around candidate breakpoints for discordant-pair extraction. |
 | `src/solvus_core/bam_scanner.hpp` | `rb0_ind_frac` clamp | `0.5`, `1.0` | `PHYSICAL` | Fraction of callable autosomal sites in `rep_bin == 0`. |
 | `src/solvus_core/bam_scanner.hpp` | `q_det` / `p_det_ind` clamp (indels) | `0.2`, `0.35`, `1.0` | `ACCEPTED` (`NUMERICAL`) | Ascertainment probability clamps retained for `pi_som_indel` EB update (`bam_scanner.hpp:4310, 4391`). |
-| `src/solvus_core/bam_scanner.hpp` | `SA` SV thresholds | `>= 2` mols, `+-25 bp`, `max(600, 10*sigma)`, `mq >= 20/5` | `EMPIRICAL` (unswept) | Minimum split-read molecules (`:3567`), normal `SA` match tolerance (`:3666`), discordant FR upper span (`:3694`), tumor/normal MAPQ (`:3697`). |
-| `src/solvus_core/bam_scanner.hpp` | `realign_bam` speed prefilter | `n_dp >= 15`, VAF `>= 0.20`, `t_alt >= 3`, `post < 1e-4` | `EMPIRICAL` (unswept) | Skips provably low-posterior dead sites while keeping low-normal-VAF germline/shared sites ahead of TiN EM (`:3796`). |
+| `src/solvus_core/bam_scanner.hpp` | `SA` SV thresholds | `>= 2` mols, `+-25 bp`, `max(600, 10*sigma)`, `mq >= 20/5` | `EMPIRICAL` (`ACCEPTED`, unswept) | Minimum split-read molecules (`:3567`), normal `SA` match tolerance (`:3666`), discordant FR upper span (`:3694`), tumor/normal MAPQ (`:3697`). |
+| `src/solvus_core/bam_scanner.hpp` | `realign_bam` speed prefilter | `n_dp >= 15`, VAF `>= 0.20`, `t_alt >= 3`, `post < 1e-4` | `EMPIRICAL` (`ACCEPTED`, unswept) | Skips provably low-posterior dead sites while keeping low-normal-VAF germline/shared sites ahead of TiN EM (`:3796`). |
 | `src/solvus_core/haplotype_realign.hpp` | `kMaxIndelLen`, `kMaxSvDelLen`, `kMinSvQueryUnique` | `250`, `2000`, `10` | `INFRA/TILE` | CIGAR/clip indel cap (bp), `SA` structural deletion cap (bp), and minimum unique query bases per split side. |
 | `src/solvus_core/models.hpp` | `e_lo` (shared-OD null) | `1.0e-6` (`1e-06`) | `NUMERICAL` | Lower bound on effective per-read indel error rate inside the unified shared-overdispersion null. |
 

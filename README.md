@@ -2,9 +2,6 @@
 
 **SOLVUS** is an open-source, zero-tuning-knob caller for joint somatic SNVs, indels, and structural deletions (up to 2,000 bp), allele-specific copy number, tumor purity and ploidy, whole-genome doubling (WGD), clonal cancer cell fraction (CCF), duplex ctDNA, and single-cell CNV.
 
-
-> **Known issues (0.3.0):** Comparing two normal samples can be reported as a tumor when paired in reverse order (on chr22, purity 0.010, ploidy 2.84, and a whole-genome doubling call instead of 0 and 2.0; on full chr20, purity 0.161; synthetic BAF-jitter nulls also split). The v0.3.0 table tested only one orientation per pair. Fix in progress (Issue #6).
-
 One compiled C++20/Python engine covers paired tumor/normal WGS, FFPE DNA, low-purity mixtures, duplex ctDNA, and single-cell counts. It exposes no user-facing statistical cutoffs or mode switches; key constants and sensitivity sweeps are documented in [METHOD.md](METHOD.md) and [C3_CONSTANT_AUDIT.md](C3_CONSTANT_AUDIT.md).
 
 ![Somatic SNV, indel, null-calibration, trap, large-indel, and ctDNA benchmarks](figures/fig1_somatic_benchmarks.png)
@@ -51,17 +48,17 @@ res = solvus.call_somatic("tumor.bam", "GRCh38.fa", "results/", normal_bam="norm
 print(res["purity"], res["ploidy"], res["is_wgd"], res["n_clones"])
 ```
 
-## Benchmarks (v0.3.0)
+## Benchmarks (v0.3.1)
 
 All reported numbers come directly from [benchmarks/numbers.json](benchmarks/numbers.json), measured on a 32-vCPU x86_64 Linux host (CPU-only; no GPU used) against GATK Mutect2 4.6.2 (with `LearnReadOrientationModel` and `FilterMutectCalls`), LoFreq 2.1.5, and FACETS 0.6.2.
 
 Because the SEQC2 v1.2.1 high-confidence indel truth VCF has a maximum length of 50 bp, indel F1 is shown for calls up to 50 bp, with unfiltered F1 (which includes real replicated deletions longer than 50 bp) in parentheses whenever the two differ.
 
-The new v0.3.0 held-out suite (independent EA and LL sequencing centers on chr18 and chr17, 6h FFPE replicate A, and 50x/80x mixtures) was evaluated strictly single-shot on locked source 5218224f189c with zero post-look algorithmic changes; see [CLAIM.md](CLAIM.md) for the subsequent PR #2 safety-guard merge and continuous `snv_conc` update (all 6 v0.3.0 held-out panels unchanged).
+The EA/LL held-out suite (independent EA and LL sequencing centers on chr18 and chr17, 6h FFPE replicate A, and 50x/80x mixtures) was evaluated strictly single-shot on locked source 5218224f189c with zero post-look algorithmic changes; see [CLAIM.md](CLAIM.md) for the subsequent PR #2 safety-guard merge and continuous `snv_conc` update (all 6 v0.3.0 held-out panels unchanged).
 
-### Single-shot held-out v0.3.0 SEQC2 suite (matched 4 CPU threads)
+### Single-shot held-out EA/LL-center SEQC2 suite (matched 4 CPU threads)
 
-| Dataset | SOLVUS 0.3.0 SNV | SOLVUS 0.2.0 SNV | Mutect2 SNV | LoFreq SNV | SOLVUS 0.3.0 Indel <=50 (all) | Mutect2 Indel | Wall time (SOLVUS / Mutect2) |
+| Dataset | SOLVUS 0.3.1 SNV | SOLVUS 0.2.0 SNV | Mutect2 SNV | LoFreq SNV | SOLVUS 0.3.1 Indel <=50 (all) | Mutect2 Indel | Wall time (SOLVUS / Mutect2) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | EA fresh WGS (chr18, 20 Mb) | 0.958 | 0.970 | 0.960 | 0.961 | 0.966 (0.933) | 0.875 | 24.2 s / 578.7 s (23.9x) |
 | LL fresh WGS (chr18, 20 Mb) | 0.936 | 0.933 | 0.929 | 0.895 | 0.897 (0.867) | 0.757 | 17.1 s / 414.5 s (24.2x) |
@@ -71,11 +68,11 @@ The new v0.3.0 held-out suite (independent EA and LL sequencing centers on chr18
 | 10% DNA, 80x (chr18, 20 Mb) | 0.646 | 0.618 | 0.529 | 0.560 | 0.400 | 0.444 | 25.9 s / 652.9 s (25.2x) |
 | 5% DNA, 80x (chr18, 20 Mb) | 0.346 | 0.280 | 0.239 | 0.220 | 0.333 | 0.300 | 25.8 s / 626.5 s (24.3x) |
 
-Across the 7 single-shot v0.3.0 slices, SOLVUS 0.3.0 beats both Mutect2 and LoFreq on 6 of 7 SNV sets (and runs 21.6x to 30.5x faster than Mutect2; enclosed as 21-31x in Fig. 1E) while beating or tying Mutect2 on 5 of 7 indel sets up to 50 bp.
+Across the 7 single-shot v0.3.0 slices, SOLVUS 0.3.1 beats both Mutect2 and LoFreq on 6 of 7 SNV sets (and runs 21.6x to 30.5x faster than Mutect2; enclosed as 21-31x in Fig. 1E) while beating or tying Mutect2 on 5 of 7 indel sets up to 50 bp.
 
 ### Held-out NS-center SEQC2 suite (chr21/chr19/FFPE-F, matched 4 CPU threads)
 
-| Dataset | SOLVUS 0.3.0 SNV | SOLVUS 0.2.0 SNV | Mutect2 SNV | LoFreq SNV | SOLVUS 0.3.0 Indel <=50 (all) | Mutect2 Indel | Wall time (SOLVUS / Mutect2) |
+| Dataset | SOLVUS 0.3.1 SNV | SOLVUS 0.2.0 SNV | Mutect2 SNV | LoFreq SNV | SOLVUS 0.3.1 Indel <=50 (all) | Mutect2 Indel | Wall time (SOLVUS / Mutect2) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | NS fresh WGS (chr21, 20 Mb) | 0.914 | 0.914 | 0.906 | 0.908 | 0.952 (0.909) | 0.667 | 15.6 s / 380.4 s (24.4x) |
 | NS fresh WGS (chr19, 15 Mb) | 0.942 | 0.928 | 0.929 | 0.851 | 0.692 | 0.667 | 22.2 s / 544.4 s (24.5x) |
@@ -87,18 +84,18 @@ Across the 7 single-shot v0.3.0 slices, SOLVUS 0.3.0 beats both Mutect2 and LoFr
 
 ### Held-out IL-center chr22 suite (15 Mb)
 
-| Dataset | SOLVUS 0.3.0 SNV | SOLVUS 0.2.0 SNV | Mutect2 SNV | LoFreq SNV | SOLVUS 0.3.0 Indel <=50 (all) | Mutect2 Indel |
+| Dataset | SOLVUS 0.3.1 SNV | SOLVUS 0.2.0 SNV | Mutect2 SNV | LoFreq SNV | SOLVUS 0.3.1 Indel <=50 (all) | Mutect2 Indel |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | IL fresh WGS (chr22, 15 Mb) | 0.967 | 0.963 | 0.937 | 0.932 | 0.867 (0.812) | 0.667 |
 | 24h FFPE IL WGS (chr22, 15 Mb) | 0.811 | 0.818 | 0.728 | 0.582 | 0.741 (0.690) | 0.417 |
 | 10% DNA, 80x (chr22, 15 Mb) | 0.696 | 0.700 | 0.616 | 0.657 | 0.545 (0.500) | 0.480 |
 | 5% DNA, 80x (chr22, 15 Mb) | 0.447 | 0.420 | 0.400 | 0.373 | 0.118 (0.077) | 0.111 |
 
-On full held-out chr22 (50.8 Mb, 16 threads), SOLVUS 0.3.0 reaches SNV F1 0.948 (up from 0.940) and indel F1 0.815 up to 50 bp (0.733 unfiltered) in 37.5 s. On full dev chr20 (64.4 Mb, 16 threads), it reaches SNV F1 0.944 and indel F1 0.889 up to 50 bp (0.847 unfiltered) in 26.5 s.
+On full held-out chr22 (50.8 Mb, 16 threads), SOLVUS 0.3.1 reaches SNV F1 0.948 (up from 0.940) and indel F1 0.815 up to 50 bp (0.733 unfiltered) in 37.5 s. On full dev chr20 (64.4 Mb, 16 threads), it reaches SNV F1 0.944 and indel F1 0.889 up to 50 bp (0.847 unfiltered) in 26.5 s.
 
 ### Development SEQC2 and GIAB HG002/HG003 mixtures
 
-| Dataset | SOLVUS 0.3.0 SNV | SOLVUS 0.2.0 SNV | Mutect2 SNV | SOLVUS 0.3.0 Indel <=50 | SOLVUS 0.2.0 Indel | Mutect2 Indel |
+| Dataset | SOLVUS 0.3.1 SNV | SOLVUS 0.2.0 SNV | Mutect2 SNV | SOLVUS 0.3.1 Indel <=50 | SOLVUS 0.2.0 Indel | Mutect2 Indel |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Dev fresh WGS (chr20, 10 Mb) | 0.946 | 0.946 | 0.920 | 0.933 | 0.875 | 0.700 |
 | Dev 24h FFPE (chr20, 15 Mb) | 0.887 | 0.892 | 0.836 | 0.786 | 0.800 | 0.571 |
@@ -109,7 +106,7 @@ On full held-out chr22 (50.8 Mb, 16 threads), SOLVUS 0.3.0 reaches SNV F1 0.948 
 | Dev GIAB 10% (~5% VAF, 28x) | 0.470 | 0.446 | 0.446 | 0.139 | 0.047 | 0.092 |
 | Dev GIAB 5% (~2.5% VAF, 28x) | 0.149 | 0.104 | 0.128 | 0.039 | 0.009 | 0.017 |
 
-On planted traps (30 traps plus 45 true variants), SOLVUS 0.3.0 scores 0/30 trap FPs, 0 background FPs, 30/30 SNVs, 10/10 indels, and 5/5 TiN sites. On 2000x duplex ctDNA (0.5% to 5% VAF), it scores 48/48 (F1 1.000, 0 single-strand trap FPs, 0 null FPs vs. LoFreq 26).
+On planted traps (30 traps plus 45 true variants), SOLVUS 0.3.1 scores 0/30 trap FPs, 0 background FPs, 30/30 SNVs, 10/10 indels, and 5/5 TiN sites. On 2000x duplex ctDNA (0.5% to 5% VAF), it scores 48/48 (F1 1.000, 0 single-strand trap FPs, 0 null FPs vs. LoFreq 26).
 
 On synthetic 90 to 220 bp indels (including soft-clipped breakpoints), SOLVUS recovers 10/10 with 0/5 trap FPs. On synthetic 350 to 1,400 bp deletions (split-read `SA` plus discordant pairs), it recovers 5/5 with 0/3 trap FPs (vs. 0/5 in v0.2.0).
 
@@ -117,9 +114,11 @@ Across real HCC1395 libraries, SOLVUS also recovers six replicated deletions lon
 
 ### Real normal-vs-normal and FFPE-normal null controls
 
-All 17 real null pairs (14 SNV-scored rows below plus all 3 multi-chromosome panel nulls) return exact diploid purity 0.000 and ploidy 2.000 with zero post-look tuning, including the isolated 15 Mb chr22 null slice (previously purity 0.150 in v0.2.0) and the cross-center EA vs. LL chr17 null (previously 0.124 / 3.949).
+All 17 real null pairs tested in both orientations (34 runs plus 4 explicit-region full-chromosome runs = 38/38) return exact diploid purity 0.000, ploidy 2.000, and no WGD in v0.3.1, and synthetic diploid BAF-jitter nulls drop from 72/160 FP (61 WGD) in v0.3.0 to 0/160 (0 WGD).
 
-| Null pair | 0.3.0 SNV/Mb | 0.2.0 SNV/Mb | Mutect2 SNV/Mb | LoFreq SNV/Mb | Indel FP (0.3 / 0.2 / M2) | 0.3.0 Purity / Ploidy |
+This fixes all five false tumor/WGD calls seen in v0.3.0 (where `H0` fixed `sigma_p = 0`), including reversed chr22 15 Mb (0.010 / 2.839, WGD), reversed chr22 full (0.014 / 4.101, WGD), and whole-BAM chr20 (`region=None`). Reversed PBMC3k splits also return 0/0 false CNAs; full rows are in [benchmarks/numbers.json](benchmarks/numbers.json).
+
+| Null pair | 0.3.1 SNV/Mb | 0.2.0 SNV/Mb | Mutect2 SNV/Mb | LoFreq SNV/Mb | Indel FP (0.3.1 / 0.2 / M2) | 0.3.1 Purity / Ploidy |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | EA vs LL N-vs-N (chr18, 20 Mb, v0.3) | 0.000 | 0.000 | 0.993 | 0.567 | 0 / 15 / 14 | 0.000 / 2.000 |
 | EA vs LL N-vs-N (chr17, 15 Mb, v0.3) | 0.000 | 0.000 | 1.479 | 1.218 | 1 / 24 / 14 | 0.000 / 2.000 |
@@ -146,12 +145,12 @@ On the two cross-chemistry FFPE nulls using fresh-normal pairs, SNV FPs increase
 
 SEQC2 physical mixtures are prepared by DNA mass (`f_DNA`); SOLVUS reports both cellularity (`rho`) and DNA fraction (`f_DNA`). Reference ASCAT continuous total copy-number mean is 3.007 across all 62 scored blocks and 2.826 across the 53 blocks with heterozygous SNPs (integer state means 3.016 and 2.849).
 
-| Panel (SOLVUS 16t / FACETS 1t) | Split | True f_DNA | 0.3.0 f_DNA | FACETS f_DNA | 0.3.0 Ploidy | 0.2.0 Ploidy | FACETS Ploidy |
+| Panel (SOLVUS 16t / FACETS 1t) | Split | True f_DNA | 0.3.1 f_DNA | FACETS f_DNA | 0.3.1 Ploidy | 0.2.0 Ploidy | FACETS Ploidy |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | HCC1395 100% EA (50x) | Held-out v0.3 | 1.000 | 0.997 | 0.841 | 2.962 | 3.250 | 2.979 |
 | HCC1395 100% LL (40x) | Held-out v0.3 | 1.000 | 0.997 | 0.962 | 2.943 | 2.983 | 5.681 |
 | HCC1395 75% (50x) | Held-out v0.3 | 0.750 | 0.748 | 0.986 | 2.815 | 2.950 | 7.512 |
-| HCC1395 10% (50x) | Held-out v0.3 | 0.100 | 0.080 | 0.313 | 2.963 | 2.000 | 2.126 |
+| HCC1395 10% (50x) | Held-out v0.3 | 0.100 | 0.000 | 0.313 | 2.000 | 2.000 | 2.126 |
 | HCC1395 5% (50x) | Held-out v0.3 | 0.050 | 0.000 | 0.000 | 2.000 | 2.000 | 2.000 |
 | HCC1395BL EA vs LL null | Held-out v0.3 | 0.000 | 0.000 | 0.000 | 2.000 | 2.000 | 2.000 |
 | HCC1395 100% NS (50x) | Held-out v0.2 | 1.000 | 0.996 | 0.944 | 3.792 | 3.033 | 2.591 |
@@ -166,9 +165,9 @@ SEQC2 physical mixtures are prepared by DNA mass (`f_DNA`); SOLVUS reports both 
 | HCC1395 20% (30x) | Dev | 0.200 | 0.182 | 0.448 | 2.500 | 2.933 | 2.944 |
 | HCC1395BL N-vs-N null | Dev | 0.000 | 0.000 | 0.000 | 2.000 | 2.000 | 2.000 |
 
-SOLVUS 0.3.0 eliminates both v0.2.0 high-ploidy flips (75% 30x: 4.200 to 2.815; 20% 50x: 3.800 to 2.593) and rescues the single-shot 10% 50x mixture (0.080 DNA fraction, ploidy 2.963, WGD true, 95.2% of blocks within 1 copy of ASCAT vs. FACETS 0.313 / 2.126).
+SOLVUS 0.3.1 eliminates both v0.2.0 high-ploidy flips (75% 30x: 4.200 to 2.815; 20% 50x: 3.800 to 2.593) and keeps all three panel nulls at exact 0.000 / 2.000. Once `H0` profiles `sigma_p` symmetrically, the unphased 10% 50x mixture conservatively abstains (`0.000 / 2.000`, `dll_null` 6.07 vs. 9.97; v0.3.0 reported 0.080 / 2.963 due to `H0` `sigma_p = 0`).
 
-On the 14 synthetic diploid-vs-WGD and clonal CCF suites (9 dev + 5 held-out), SOLVUS 0.3.0 achieves 14/14 WGD accuracy and 14/14 clone-count accuracy (up from 13/14, 0.000 ploidy MAE, held-out purity MAE 0.0014 phased and unphased). On 126 adversarial synthetic nulls, it calls 0/126 false tumors.
+On the 14 synthetic diploid-vs-WGD and clonal CCF suites (9 dev + 5 held-out), SOLVUS 0.3.1 achieves 14/14 WGD and 14/14 clone-count accuracy (0.000 ploidy MAE; purity MAE 0.0021 phased / 0.0119 unphased on dev, 0.0014 phased and unphased on held-out). On 126 adversarial synthetic nulls, it calls 0/126 false tumors.
 
 On the sharp-breakpoint synthetic suite, adaptive 2-channel PELT achieves CN accuracy 1.000 in 8 to 9 ms at both 60% and 30% purity (vs. 0.013 and 0.770 for fixed 1 Mb tiling), with 0 false breakpoints on the Gaussian diploid null.
 
@@ -182,12 +181,12 @@ Shuffle invariance holds exactly for single-cell CNV (rows and columns), BED ord
 
 ### CPU thread scaling (SEQC2 chr20, 10 Mb, 50x WGS)
 
-On paired warm-cache runs on the 32-vCPU Linux host, SOLVUS 0.3.0 scales from 32.82 s (1 thread) to 10.76 s (4 threads), 6.97 s (8 threads), and 4.85 s (16 threads), with byte-identical VCF, JSON, and segment outputs across 1 and 4 threads on both traps and the 22-autosome 20% panel.
+On paired warm-cache runs on the 32-vCPU Linux host, SOLVUS 0.3.1 scales from 32.82 s (1 thread) to 10.76 s (4 threads), 6.97 s (8 threads), and 4.85 s (16 threads), with byte-identical VCF, JSON, and segment outputs across 1 and 4 threads on both traps and the 22-autosome 20% panel.
 
 ## Limitations
 
 - **Cross-chemistry FFPE null SNVs:** On the two cross-chemistry FFPE-normal vs. fresh-normal pairs noted above, SNV FPs are higher than in v0.2.0 (3.224 and 2.340/Mb) when the fresh normal carries a much higher estimated `kappa_sub` than the damaged tumor, though still below Mutect2 and LoFreq.
-- **CNV ploidy edge cases:** On the held-out 100% NS panel (v0.2 split), SOLVUS 0.3.0 matches `f_DNA` (0.996) but selects ploidy 3.792 (vs. 3.033 in v0.2.0). At 10% DNA (30x) and 5% DNA (30x and 50x) without phasing, it conservatively abstains to diploid.
+- **CNV ploidy edge cases:** On the held-out 100% NS panel (v0.2 split), SOLVUS 0.3.1 matches `f_DNA` (0.996) but selects ploidy 3.792 (vs. 3.033 in v0.2.0). At 10% and 5% DNA (30x and 50x) without phasing, it conservatively abstains to diploid (pass `--phased-vcf` for sub-15% calling).
 - **Runtime vs. v0.2.0:** Budgeted BAF concentration fitting (up to 64 segments / 65,536 SNPs), reflected-Gaussian BAF convolution, 16-chunk IRLS dispersion, and 2,000 bp `SA` scanning raise 1-thread chr20 10 Mb wall time from 17.49 s (v0.2.0) to 32.82 s (still 21.6x to 30.5x faster than Mutect2 at 4 threads).
 - **Repeat-bin dispersion variability & SV scope:** Unlike `kappa_sub`, the 10 newly fitted repeat-bin dispersions are pooled (not chunk-IRLS) and vary across disjoint 10 Mb windows of the same normal (2.2x to 334x). `rep_snv_kappa[3]` stays fixed at 15.0. Exact deletion calling stops at 2,000 bp; large insertions, inversions, duplications, and translocations are out of scope.
 - **Low normal depth & tumor-only mode:** On small callable regions where `pi_som` approaches its 3e-7 floor, clean somatic SNVs with only 10 normal reads can be labeled `GERMLINE` (16 clear `H_ghet`). Without a matched normal, dispersion defaults to 2500 and clonal variants near 0.50 or 1.00 VAF are suppressed.

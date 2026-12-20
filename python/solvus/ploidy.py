@@ -1032,15 +1032,18 @@ def _infer_cnv_ploidy_impl(
     btv = baf_table[ok_seg]
     ll_bo_raw = _logsumexp(btv, axis=1) - math.log(float(p_grid.size))
 
-    # Exact GLRT diploid null H0 profiled over sigma_seg >= 0 (and conc_null when unphased)
-    null_ll = _eval_diploid_null(lv, sev, btv[:, 0], ll_bo_raw)
+    baf_convs = {sp: _convolve_baf_table(btv, p_grid, sp) for sp in _SIGMA_P_GRID}
+    # Exact GLRT diploid null H0 profiled symmetrically over sigma_seg >= 0 and sigma_p in _SIGMA_P_GRID
+    # (and conc_null when unphased) so H0 is strictly nested inside H1.
+    null_ll = max(_eval_diploid_null(lv, sev, baf_convs[sp][:, 0], ll_bo_raw) for sp in _SIGMA_P_GRID)
     if _core is not None and (not is_phased) and abs(conc_null - conc) > 1.0:
         pg_o = np.linspace(0.5, 0.998, 20, dtype=np.float64)
         tbl_o = _core.precompute_baf_table(salt, sdp, None, None, seg_offsets, pg_o, sw_err, conc_null, nt)[ok_seg]
         ll_bo0 = _logsumexp(tbl_o, axis=1) - math.log(float(pg_o.size))
-        null_ll = max(null_ll, _eval_diploid_null(lv, sev, tbl_o[:, 0], ll_bo0))
-
-    baf_convs = {sp: _convolve_baf_table(btv, p_grid, sp) for sp in _SIGMA_P_GRID}
+        null_ll = max(
+            null_ll,
+            max(_eval_diploid_null(lv, sev, _convolve_baf_table(tbl_o, pg_o, sp)[:, 0], ll_bo0) for sp in _SIGMA_P_GRID),
+        )
     sa, sb = _allowed_states(_MAX_TOTAL_CN)
     priors = _StatePriorTable(sa, sb)
 

@@ -1,4 +1,4 @@
-"""Unit, differential-twin, contract, security, and regression tests for SOLVUS v0.3.0."""
+"""Unit, differential-twin, contract, security, and regression tests for SOLVUS v0.3.1."""
 from __future__ import annotations
 
 import gzip
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.filterwarnings("error")
 
 
 def test_version_and_zero_knob_api():
-    assert solvus.__version__ == "0.3.0"
+    assert solvus.__version__ == "0.3.1"
     allowed = {
         "call_somatic": {
             "tumor_bam", "ref_fasta", "out_dir", "normal_bam", "region", "regions_bed",
@@ -937,3 +937,37 @@ def test_v030_snv_conc_monotone_no_subclone_cliff():
         assert res["n_clones"] == 1, f"seed={seed}: expected K=1, got {res['n_clones']} ({res['clone_ccfs']})"
         assert abs(res["ploidy"] - psi) < 0.05, f"seed={seed}: expected ploidy {psi:.3f}, got {res['ploidy']:.3f}"
         assert abs(res["purity"] - rho) < 0.03, f"seed={seed}: expected purity {rho:.2f}, got {res['purity']:.3f}"
+
+
+def test_v031_diploid_baf_jitter_null_symmetric_sigma_p():
+    """Profiling sigma_p symmetrically inside H0 eliminates false WGD/tumor calls on BAF-jittered diploid nulls."""
+    from solvus import ploidy as pm
+
+    S = 20
+    s_seg = np.repeat(np.arange(S, dtype=np.int32), 400)
+    w = np.ones(S, dtype=np.float64)
+    for seed in range(1000, 1010):
+        rng = np.random.default_rng(seed)
+        lrr = rng.normal(0.0, 0.008, S)
+        s_dp = rng.poisson(45, s_seg.size).astype(np.int32)
+        seg_p = np.clip(rng.normal(0.5, 0.035, S), 0.35, 0.65)
+        s_p = np.where(rng.random(s_seg.size) < 0.5, seg_p[s_seg], 1.0 - seg_p[s_seg])
+        s_alt = rng.binomial(s_dp, s_p).astype(np.int32)
+        res = solvus.infer_cnv_ploidy(lrr, w, s_seg, s_dp, s_alt, threads=4)
+        assert res["purity"] == 0.0 and res["ploidy"] == 2.0 and not res["is_wgd"], f"seed={seed}: {res}"
+    # Pure-Python fallback (_core=None) on seed 1000
+    rng = np.random.default_rng(1000)
+    S_py = 10
+    s_seg_py = np.repeat(np.arange(S_py, dtype=np.int32), 400)
+    lrr_py = rng.normal(0.0, 0.008, S_py)
+    s_dp_py = rng.poisson(45, s_seg_py.size).astype(np.int32)
+    seg_p_py = np.clip(rng.normal(0.5, 0.035, S_py), 0.35, 0.65)
+    s_p_py = np.where(rng.random(s_seg_py.size) < 0.5, seg_p_py[s_seg_py], 1.0 - seg_p_py[s_seg_py])
+    s_alt_py = rng.binomial(s_dp_py, s_p_py).astype(np.int32)
+    orig_core = pm._core
+    try:
+        pm._core = None
+        res_py = pm.infer_cnv_ploidy(lrr_py, np.ones(S_py), s_seg_py, s_dp_py, s_alt_py, threads=1)
+        assert res_py["purity"] == 0.0 and res_py["ploidy"] == 2.0 and not res_py["is_wgd"], f"py fallback: {res_py}"
+    finally:
+        pm._core = orig_core

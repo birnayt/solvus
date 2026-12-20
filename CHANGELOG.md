@@ -2,6 +2,21 @@
 
 All notable changes to SOLVUS are documented in this file.
 
+## [0.3.1] - 2026-12-20
+
+### Fixed
+- **Strict `H0 ⊂ H1` nesting in diploid null GLRT (`python/solvus/ploidy.py`, closes #6):** Profiled the segment-level reflected-Gaussian BAF random-effect SD `sigma_p` over `_SIGMA_P_GRID` (`0.0..0.055`) symmetrically inside `_infer_cnv_ploidy_impl`'s diploid null `H0` (at both `conc` and `conc_null`, covering both C++ and pure-Python `_core=None` paths). Previously `H0` held `sigma_p = 0.0` fixed while `H1` optimized over `_SIGMA_P_GRID`, allowing symmetric diploid BAF jitter to trigger false tumor/WGD calls.
+- **Bidirectional real null calibration & synthetic BAF-jitter nulls:** All 17 real normal-vs-normal and FFPE-normal pairs tested in both orientations (34 runs plus 4 explicit-region full-chromosome runs = 38/38) now return exact `purity = 0.000`, `ploidy = 2.000`, `is_wgd = False` (fixing all 5 false calls in v0.3.0: reversed chr22 15 Mb `0.01009 / 2.839` WGD, reversed chr22 full `0.01411 / 4.101` WGD, reversed chr22 `region=None` `0.06042 / 2.115`, and whole-BAM chr20 `region=None` forward `0.01009 / 1.541` and reverse `0.16102 / 2.000`). Synthetic diploid BAF-jitter nulls drop from `72/160` FP (`61` WGD) in v0.3.0 to `0/160` FP (`0` WGD).
+- **Honest unphased 10% tradeoff:** Because v0.3.0's unphased 10% detection benefited from the `H0` `sigma_p = 0` asymmetry, `spp50_panel_10` (50x, unphased) now conservatively abstains (`f_DNA 0.0796 -> 0.0000`, `ploidy 2.963 -> 2.000`, `dll_null = 6.07 <= 9.97`) and `ploidy_dev` unphased purity MAE moves `0.0097 -> 0.0119` (`dip_p08_lowpur` unphased abstains to `0.000 / 2.000` instead of `0.020 / 3.41`; phased MAE stays `0.0021`, `14/14` WGD/K unchanged). All other 16/17 22-autosome panels and all SNV/indel/trap/ctDNA/SV/scCNV outputs are unchanged.
+- **Version header:** Updated VCF `##source=SOLVUSv0.3.1` in `python/solvus/_io.py`.
+
+### Added
+- Regression test `test_v031_diploid_baf_jitter_null_symmetric_sigma_p` in `tests/test_solvus.py` covering 10 synthetic BAF-jittered diploid nulls (`sigma_p = 0.035`) plus the pure-Python `_core=None` fallback (51 tests total).
+- Standalone bidirectional null verification runner `benchmarks/check_bidirectional_nulls.py` recording exact `purity`, `ploidy`, `is_wgd`, and `dll_null` in both input orders (`A vs B` and `B vs A`).
+
+### Constant-cliff status
+- **`KEPT_CLIFFS.md` rows remaining: 0** (both `v0.2.0` rows were resolved in `v0.3.0`; `v0.3.1` adds zero new constants).
+
 ## [0.3.0] - 2026-12-20
 
 ### Added

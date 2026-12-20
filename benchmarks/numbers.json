@@ -1,8 +1,8 @@
 {
   "package": "solvus",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "license": "Apache-2.0",
-  "source_sha256": "4028f8d8c521ab7a47157d4be4fac4816eb344f461ee7590864ae4f12a628c7c",
+  "source_sha256": "17b05e38d4cd50a7cbe1344353fea68648a2078433a21d123d6f3558f2bb6523",
   "source_sha256_scope": "Sorted SHA-256 of tracked *.hpp, *.cpp, *.py, and pyproject.toml under src/, python/, setup.py, pyproject.toml.",
   "baseline_v020_commit": "0cb5bf1d1e363fe9c2b2fcc58bab85dffdc325ea",
   "baseline_v020_source_sha256": "dbc5977d09482f5e029a6b1a3a1ed1b2e411dca9278b4cb0fca170eaf34b9478",
@@ -4552,6 +4552,42 @@
       "split": "blind_v030",
       "true_dna_fraction": 0.1,
       "solvus": {
+        "purity": 0.0,
+        "dna_fraction": 0.0,
+        "ploidy": 2.0,
+        "is_wgd": false,
+        "n_clones": 1,
+        "ascat_agreement": {
+          "exact_as": 4,
+          "exact_tot": 26,
+          "within_1": 42,
+          "n_scored": 62,
+          "within_1_frac": 0.6774,
+          "loh_f1": 0.0,
+          "note": "Abstained to diploid (1,1)."
+        },
+        "wall_sec_16t": 22.77,
+        "wgd_posterior": 0.0,
+        "clone_ccfs": [
+          1.0
+        ],
+        "dll_null": 6.07
+      },
+      "solvus_v020": {
+        "purity": 0.0,
+        "dna_fraction": 0.0,
+        "ploidy": 2.0,
+        "is_wgd": false,
+        "n_clones": 1,
+        "wall_sec_16t": 25.51
+      },
+      "facets": {
+        "purity": 0.3,
+        "dna_fraction": 0.31294,
+        "ploidy": 2.12558,
+        "wall_sec": 93.25
+      },
+      "solvus_v030": {
         "purity": 0.05517,
         "dna_fraction": 0.07962,
         "ploidy": 2.96296,
@@ -4568,20 +4604,6 @@
           "loh_f1": 0.875
         },
         "wall_sec_16t": 22.77
-      },
-      "solvus_v020": {
-        "purity": 0.0,
-        "dna_fraction": 0.0,
-        "ploidy": 2.0,
-        "is_wgd": false,
-        "n_clones": 1,
-        "wall_sec_16t": 25.51
-      },
-      "facets": {
-        "purity": 0.3,
-        "dna_fraction": 0.31294,
-        "ploidy": 2.12558,
-        "wall_sec": 93.25
       }
     },
     "spp50_panel_05": {
@@ -4624,10 +4646,11 @@
   "ploidy_synthetic": {
     "dev": {
       "purity_mae_phased": 0.0021,
-      "purity_mae_unphased": 0.0097,
+      "purity_mae_unphased": 0.0119,
       "ploidy_mae": 0.0,
       "wgd_acc": 1.0,
-      "k_acc": 1.0
+      "k_acc": 1.0,
+      "purity_mae_unphased_v030": 0.0097
     },
     "blind": {
       "purity_mae_phased": 0.0014,
@@ -4729,6 +4752,12 @@
         "chr6"
       ],
       "pbmc3k_semisyn_calls": 0
+    },
+    "pbmc3k_bidirectional": {
+      "rand_fwd": 0,
+      "rand_rev": 0,
+      "xlin_fwd": 0,
+      "xlin_rev": 0
     }
   },
   "scaling_cpu": {
@@ -4757,5 +4786,669 @@
     "ascat_int_state_mean_62_blocks": 3.0161,
     "ascat_int_state_mean_53_het_blocks": 2.8491,
     "note": "Continuous ASCAT total copy-number mean (ascat_tcn) is 3.007 across 62 scored blocks and 2.826 across the 53 blocks with n_snps > 0 in panel_100."
-  }
+  },
+  "pre_v031_source_sha256": "4028f8d8c521ab7a47157d4be4fac4816eb344f461ee7590864ae4f12a628c7c",
+  "v031_note": "Surgical bug-fix patch (Issue #6): profiled sigma_p over _SIGMA_P_GRID symmetrically inside _infer_cnv_ploidy_impl's diploid null H0 (both conc and conc_null) so H0 is strictly nested inside H1. Fixes all 5 real normal-pair false tumor/WGD calls across 38 bidirectional runs (17 pairs x 2 orders plus explicit-region full chr20/chr22) and drops 160 synthetic diploid BAF-jitter nulls to 0/160 FP. 16/17 22-autosome panels and all SNV/indel/trap/ctDNA/SV/scCNV paths are untouched/identical. Because v0.3.0's unphased 10% mixture detection benefited from the H0 sigma_p=0 asymmetry, spp50_panel_10 now conservatively abstains (dll_null=6.07 <= 9.97; f_DNA 0.0796 -> 0.0000, ploidy 2.963 -> 2.000) and ploidy_dev.purity_mae_unphased moves 0.0097 -> 0.0119 (dip_p08_lowpur abstains to 0.000/2.000 instead of 0.020/3.41).",
+  "bidirectional_real_nulls_v031": {
+    "n_pairs": 17,
+    "n_runs": 38,
+    "v030_false_calls": 5,
+    "v031_false_calls": 0,
+    "v030_false_wgd": 2,
+    "v031_false_wgd": 0,
+    "rows": [
+      {
+        "pair": "ea_ll_chr18_20m",
+        "ori": "fwd",
+        "t_bam": "ea_chr18_20m_N.bam",
+        "n_bam": "ll_chr18_20m_N.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": 1.59,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": 1.59
+      },
+      {
+        "pair": "ea_ll_chr18_20m",
+        "ori": "rev",
+        "t_bam": "ll_chr18_20m_N.bam",
+        "n_bam": "ea_chr18_20m_N.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": 3.65,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": 3.65
+      },
+      {
+        "pair": "ea_ll_chr17_15m",
+        "ori": "fwd",
+        "t_bam": "ea_chr17_15m_N.bam",
+        "n_bam": "ll_chr17_15m_N.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": 4.99,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": 0.9
+      },
+      {
+        "pair": "ea_ll_chr17_15m",
+        "ori": "rev",
+        "t_bam": "ll_chr17_15m_N.bam",
+        "n_bam": "ea_chr17_15m_N.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": 4.86,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": 1.42
+      },
+      {
+        "pair": "ffpe6_gzA_chr18",
+        "ori": "fwd",
+        "t_bam": "ffpe6_gzA_chr18_N.bam",
+        "n_bam": "ea_chr18_20m_N.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": -0.45,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -0.45
+      },
+      {
+        "pair": "ffpe6_gzA_chr18",
+        "ori": "rev",
+        "t_bam": "ea_chr18_20m_N.bam",
+        "n_bam": "ffpe6_gzA_chr18_N.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": -0.13,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -0.13
+      },
+      {
+        "pair": "ns_chr19_15m",
+        "ori": "fwd",
+        "t_bam": "ns_chr19_15m_N1.bam",
+        "n_bam": "ns_chr19_15m_N2.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": null,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": null
+      },
+      {
+        "pair": "ns_chr19_15m",
+        "ori": "rev",
+        "t_bam": "ns_chr19_15m_N2.bam",
+        "n_bam": "ns_chr19_15m_N1.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": null,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": null
+      },
+      {
+        "pair": "il_chr22_full",
+        "ori": "fwd",
+        "t_bam": "il_chr22_N1.bam",
+        "n_bam": "il_chr22_N2.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": 6.05,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": 1.27
+      },
+      {
+        "pair": "il_chr22_full",
+        "ori": "rev",
+        "t_bam": "il_chr22_N2.bam",
+        "n_bam": "il_chr22_N1.bam",
+        "v030_purity": 0.06042,
+        "v030_ploidy": 2.115,
+        "v030_is_wgd": false,
+        "v030_dll_null": 8.06,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -0.92
+      },
+      {
+        "pair": "il_chr22_15m",
+        "ori": "fwd",
+        "t_bam": "il_chr22_N1.bam",
+        "n_bam": "il_chr22_N2.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": 0.61,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -1.51
+      },
+      {
+        "pair": "il_chr22_15m",
+        "ori": "rev",
+        "t_bam": "il_chr22_N2.bam",
+        "n_bam": "il_chr22_N1.bam",
+        "v030_purity": 0.01009,
+        "v030_ploidy": 2.839,
+        "v030_is_wgd": true,
+        "v030_dll_null": 8.49,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -1.77
+      },
+      {
+        "pair": "ffpe24_il_chr22_15m",
+        "ori": "fwd",
+        "t_bam": "ffpe24_il_chr22_N.bam",
+        "n_bam": "il_chr22_N1.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": 0.47,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": 0.05
+      },
+      {
+        "pair": "ffpe24_il_chr22_15m",
+        "ori": "rev",
+        "t_bam": "il_chr22_N1.bam",
+        "n_bam": "ffpe24_il_chr22_N.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": 3.32,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": 0.08
+      },
+      {
+        "pair": "fd_chr20_full",
+        "ori": "fwd",
+        "t_bam": "fd_chr20_N1.bam",
+        "n_bam": "fd_chr20_N2.bam",
+        "v030_purity": 0.01009,
+        "v030_ploidy": 1.541,
+        "v030_is_wgd": false,
+        "v030_dll_null": 14.37,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -2.97
+      },
+      {
+        "pair": "fd_chr20_full",
+        "ori": "rev",
+        "t_bam": "fd_chr20_N2.bam",
+        "n_bam": "fd_chr20_N1.bam",
+        "v030_purity": 0.16102,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": 16.22,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -2.57
+      },
+      {
+        "pair": "fd_chr20_10m",
+        "ori": "fwd",
+        "t_bam": "fd_chr20_N1.bam",
+        "n_bam": "fd_chr20_N2.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": null,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": null
+      },
+      {
+        "pair": "fd_chr20_10m",
+        "ori": "rev",
+        "t_bam": "fd_chr20_N2.bam",
+        "n_bam": "fd_chr20_N1.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": null,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": null
+      },
+      {
+        "pair": "ffpe24_gz_chr20_15m",
+        "ori": "fwd",
+        "t_bam": "ffpe24_gz_chr20_N.bam",
+        "n_bam": "fd_chr20_N1.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": null,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": null
+      },
+      {
+        "pair": "ffpe24_gz_chr20_15m",
+        "ori": "rev",
+        "t_bam": "fd_chr20_N1.bam",
+        "n_bam": "ffpe24_gz_chr20_N.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": null,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": null
+      },
+      {
+        "pair": "ea_ll_panel",
+        "ori": "fwd",
+        "t_bam": "ea_panel_N.bam",
+        "n_bam": "ll_panel_N.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": -7.73,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -8.25
+      },
+      {
+        "pair": "ea_ll_panel",
+        "ori": "rev",
+        "t_bam": "ll_panel_N.bam",
+        "n_bam": "ea_panel_N.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": -9.8,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -10.11
+      },
+      {
+        "pair": "ns_panel",
+        "ori": "fwd",
+        "t_bam": "ns_panel_N1.bam",
+        "n_bam": "ns_panel_N2.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": 0.66,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": 0.66
+      },
+      {
+        "pair": "ns_panel",
+        "ori": "rev",
+        "t_bam": "ns_panel_N2.bam",
+        "n_bam": "ns_panel_N1.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": -2.81,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -2.81
+      },
+      {
+        "pair": "fd_panel",
+        "ori": "fwd",
+        "t_bam": "fd_panel_N2.bam",
+        "n_bam": "fd_panel_N1.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": -18.95,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -23.83
+      },
+      {
+        "pair": "fd_panel",
+        "ori": "rev",
+        "t_bam": "fd_panel_N1.bam",
+        "n_bam": "fd_panel_N2.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": -16.59,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -21.02
+      },
+      {
+        "pair": "ns_chr21_20m",
+        "ori": "fwd",
+        "t_bam": "ns_chr21_N1.bam",
+        "n_bam": "ns_chr21_N2.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": -0.68,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -0.68
+      },
+      {
+        "pair": "ns_chr21_20m",
+        "ori": "rev",
+        "t_bam": "ns_chr21_N2.bam",
+        "n_bam": "ns_chr21_N1.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": -0.8,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -0.8
+      },
+      {
+        "pair": "ffpe24_gzF_chr21",
+        "ori": "fwd",
+        "t_bam": "ffpe24_gzF_chr21_N.bam",
+        "n_bam": "ns_chr21_N1.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": 3.99,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -0.31
+      },
+      {
+        "pair": "ffpe24_gzF_chr21",
+        "ori": "rev",
+        "t_bam": "ns_chr21_N1.bam",
+        "n_bam": "ffpe24_gzF_chr21_N.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": -0.51,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -0.51
+      },
+      {
+        "pair": "hg002_chr22_10m",
+        "ori": "fwd",
+        "t_bam": "hg002_chr22_A.bam",
+        "n_bam": "hg002_chr22_B.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": null,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": null
+      },
+      {
+        "pair": "hg002_chr22_10m",
+        "ori": "rev",
+        "t_bam": "hg002_chr22_B.bam",
+        "n_bam": "hg002_chr22_A.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": 4.69,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -2.35
+      },
+      {
+        "pair": "giab_chr20_10m",
+        "ori": "fwd",
+        "t_bam": "hg003_N1.bam",
+        "n_bam": "hg003_N2.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": null,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": null
+      },
+      {
+        "pair": "giab_chr20_10m",
+        "ori": "rev",
+        "t_bam": "hg003_N2.bam",
+        "n_bam": "hg003_N1.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": null,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": null
+      },
+      {
+        "pair": "fd_chr20_full_reg",
+        "ori": "fwd",
+        "t_bam": "fd_chr20_N1.bam",
+        "n_bam": "fd_chr20_N2.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": -2.21,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -2.21
+      },
+      {
+        "pair": "fd_chr20_full_reg",
+        "ori": "rev",
+        "t_bam": "fd_chr20_N2.bam",
+        "n_bam": "fd_chr20_N1.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": 2.37,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -2.21
+      },
+      {
+        "pair": "il_chr22_full_reg",
+        "ori": "fwd",
+        "t_bam": "il_chr22_N1.bam",
+        "n_bam": "il_chr22_N2.bam",
+        "v030_purity": 0.0,
+        "v030_ploidy": 2.0,
+        "v030_is_wgd": false,
+        "v030_dll_null": 1.23,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -0.14
+      },
+      {
+        "pair": "il_chr22_full_reg",
+        "ori": "rev",
+        "t_bam": "il_chr22_N2.bam",
+        "n_bam": "il_chr22_N1.bam",
+        "v030_purity": 0.01411,
+        "v030_ploidy": 4.101,
+        "v030_is_wgd": true,
+        "v030_dll_null": 8.15,
+        "v031_purity": 0.0,
+        "v031_ploidy": 2.0,
+        "v031_is_wgd": false,
+        "v031_dll_null": -0.12
+      }
+    ]
+  },
+  "synthetic_baf_jitter_nulls_v031": {
+    "n_total": 160,
+    "v031_fp": 0,
+    "v031_wgd_fp": 0,
+    "cells": {
+      "s10_sp0.000": {
+        "fp": 0,
+        "wgd_fp": 0,
+        "max_dll": 0.16,
+        "v030_fp": 0,
+        "v030_wgd_fp": 0,
+        "v030_max_dll": 0.63
+      },
+      "s10_sp0.015": {
+        "fp": 0,
+        "wgd_fp": 0,
+        "max_dll": 0.03,
+        "v030_fp": 0,
+        "v030_wgd_fp": 0,
+        "v030_max_dll": 0.2
+      },
+      "s10_sp0.025": {
+        "fp": 0,
+        "wgd_fp": 0,
+        "max_dll": -0.15,
+        "v030_fp": 3,
+        "v030_wgd_fp": 3,
+        "v030_max_dll": 16.96
+      },
+      "s10_sp0.035": {
+        "fp": 0,
+        "wgd_fp": 0,
+        "max_dll": -0.09,
+        "v030_fp": 12,
+        "v030_wgd_fp": 11,
+        "v030_max_dll": 19.87
+      },
+      "s10_sp0.055": {
+        "fp": 0,
+        "wgd_fp": 0,
+        "max_dll": -0.26,
+        "v030_fp": 18,
+        "v030_wgd_fp": 15,
+        "v030_max_dll": 54.55
+      },
+      "s40_sp0.025": {
+        "fp": 0,
+        "wgd_fp": 0,
+        "max_dll": -1.62,
+        "v030_fp": 4,
+        "v030_wgd_fp": 3,
+        "v030_max_dll": 33.86
+      },
+      "s40_sp0.035": {
+        "fp": 0,
+        "wgd_fp": 0,
+        "max_dll": -1.28,
+        "v030_fp": 20,
+        "v030_wgd_fp": 15,
+        "v030_max_dll": 75.17
+      },
+      "s40_t3_bb200_sp0.030": {
+        "fp": 0,
+        "wgd_fp": 0,
+        "max_dll": -0.8,
+        "v030_fp": 15,
+        "v030_wgd_fp": 14,
+        "v030_max_dll": 40.95
+      }
+    },
+    "v030_fp": 72,
+    "v030_wgd_fp": 61
+  },
+  "v031_paired_timing_rss": {
+    "fd_chr20_10m_4t": {
+      "base_runs": [
+        {
+          "wall_s": 8.202,
+          "rss_mb": 331.7
+        },
+        {
+          "wall_s": 8.029,
+          "rss_mb": 331.6
+        },
+        {
+          "wall_s": 8.118,
+          "rss_mb": 331.6
+        }
+      ],
+      "head": {
+        "wall_s": 8.126,
+        "rss_mb": 331.6
+      }
+    },
+    "panel_20_16t": {
+      "base_runs": [
+        {
+          "wall_s": 13.118,
+          "rss_mb": 799.1
+        },
+        {
+          "wall_s": 13.096,
+          "rss_mb": 805.6
+        },
+        {
+          "wall_s": 12.75,
+          "rss_mb": 815.2
+        }
+      ],
+      "head": {
+        "wall_s": 12.726,
+        "rss_mb": 796.2
+      }
+    }
+  },
+  "determinism": {
+    "rng_calls_in_src_and_python": 0,
+    "seed_dependent": false
+  },
+  "kept_cliffs_remaining": 0
 }

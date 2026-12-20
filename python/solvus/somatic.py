@@ -861,7 +861,7 @@ def call_somatic(
         "em_channel_weights": {nm: round(float(em_pi[i]), 5) for i, nm in enumerate(ch_names) if i < len(em_pi)},
     }
     summary: dict[str, Any] = {
-        "version": "0.3.0",
+        "version": "0.3.1",
         "purity": round(purity, 5),
         "dna_fraction": round(dna_frac, 5),
         "ploidy": round(ploidy, 5),
