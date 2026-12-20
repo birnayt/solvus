@@ -19,7 +19,7 @@ pytestmark = pytest.mark.filterwarnings("error")
 
 
 def test_version_and_zero_knob_api():
-    assert solvus.__version__ == "0.4.0"
+    assert solvus.__version__ == "0.4.1"
     allowed = {
         "call_somatic": {
             "tumor_bam", "ref_fasta", "out_dir", "normal_bam", "region", "regions_bed",
@@ -1346,3 +1346,132 @@ def test_v040_structureless_gaussian_and_uniform_null():
     xr = rng.poisson(2.0, size=(n_c, n_ch * gpc)).astype(np.float32)
     sc = solvus.call_sc_cnv(xq, xr, g_chr, g_pos)
     assert len(sc["calls"]) == 0
+
+
+def test_v041_offtarget_low_ndp_eb_em_contraction_and_bed_invariance(tmp_path):
+    """Adding poorly covered (NDP=0..2) off-target germline hets must not inflate pi_som or alter in-BED calls."""
+    import gzip, shutil, subprocess
+    import solvus
+    assert solvus.__version__ == "0.4.1"
+    sam = shutil.which("samtools")
+    if sam is None or not solvus._core.HAVE_HTSLIB:
+        pytest.skip("requires samtools and htslib")
+
+    # Build a deterministic 200 kb synthetic reference (chr1)
+    rng = np.random.default_rng(41)
+    bases = np.array(list("ACGT"))
+    seq = "".join(bases[rng.integers(0, 4, size=200000)])
+    fa = tmp_path / "ref.fa"
+    fa.write_text(">chr1\n" + "\n".join(seq[i:i+80] for i in range(0, len(seq), 80)) + "\n")
+    subprocess.run([sam, "faidx", str(fa)], check=True)
+
+    # Plant 400 homozygous/het SNPs in off-target [100000, 180000) where tumor has 4 alt reads and normal has 0..1 reads
+    alt_map = {"A": "G", "G": "A", "C": "T", "T": "C"}
+    t_sam = ["@HD\tVN:1.6\tSO:coordinate", "@SQ\tSN:chr1\tLN:200000"]
+    n_sam = ["@HD\tVN:1.6\tSO:coordinate", "@SQ\tSN:chr1\tLN:200000"]
+    # On-target [10000, 20000): 20x clean diploid reference in both tumor & normal
+    qid = 0
+    het_pos0 = 15000
+    for pos0 in range(10000, 19850, 25):
+        rseq = seq[pos0:pos0+100]
+        qual = "I" * 100
+        for rep in range(5):
+            r_use = rseq
+            nm = 0; as_v = 100
+            if pos0 <= het_pos0 < pos0 + 100 and (rep % 2 == 1):
+                rl = list(rseq); rl[het_pos0 - pos0] = alt_map[rl[het_pos0 - pos0]]
+                r_use = "".join(rl); nm = 1; as_v = 95
+            qid += 1
+            t_sam.append(f"ton_{qid}\t99\tchr1\t{pos0+1}\t60\t100M\t=\t{pos0+1}\t100\t{r_use}\t{qual}\tNM:i:{nm}\tAS:i:{as_v}\tXS:i:0")
+            n_sam.append(f"non_{qid}\t99\tchr1\t{pos0+1}\t60\t100M\t=\t{pos0+1}\t100\t{r_use}\t{qual}\tNM:i:{nm}\tAS:i:{as_v}\tXS:i:0")
+    # Off-target [100000, 180000): 400 SNPs at spacing 200 bp with 4 tumor alt reads, 0 normal reads (and 1 normal ref read on half)
+    for k in range(400):
+        pos0 = 100000 + k * 200
+        rseq = list(seq[pos0:pos0+100])
+        rseq[50] = alt_map[rseq[50]]
+        aseq = "".join(rseq)
+        qual = "I" * 100
+        for rep in range(4):
+            qid += 1
+            t_sam.append(f"toff_{qid}\t99\tchr1\t{pos0+1}\t60\t100M\t=\t{pos0+1}\t100\t{aseq}\t{qual}\tNM:i:1\tAS:i:95\tXS:i:0")
+        if k % 2 == 0:
+            qid += 1
+            n_sam.append(f"noff_{qid}\t99\tchr1\t{pos0+1}\t60\t100M\t=\t{pos0+1}\t100\t{seq[pos0:pos0+100]}\t{qual}\tNM:i:0\tAS:i:100\tXS:i:0")
+
+    def to_bam(lines, out_bam):
+        s_p = tmp_path / (out_bam.name + ".sam")
+        s_p.write_text("\n".join(lines) + "\n")
+        subprocess.run([sam, "sort", "-o", str(out_bam), str(s_p)], check=True)
+        subprocess.run([sam, "index", str(out_bam)], check=True)
+
+    tb, nb = tmp_path / "t.bam", tmp_path / "n.bam"
+    to_bam(t_sam, tb); to_bam(n_sam, nb)
+    bed = tmp_path / "on.bed"
+    bed.write_text("chr1\t10000\t20000\n")
+
+    sm_whole = solvus.call_somatic(str(tb), str(fa), str(tmp_path / "whole"), normal_bam=str(nb), threads=1)
+    sm_bed = solvus.call_somatic(str(tb), str(fa), str(tmp_path / "bed"), normal_bam=str(nb), regions_bed=str(bed), threads=1)
+    assert sm_whole["version"] == solvus.__version__
+    with gzip.open(tmp_path / "whole" / "somatic.vcf.gz", "rt") as vf:
+        hdr = [ln.strip() for ln in vf if ln.startswith("##source=")]
+    assert hdr == [f"##source=SOLVUSv{solvus.__version__}"], hdr
+    assert sm_whole["n_snvs_pass"] == 0, f"Off-target NDP=0..1 SNPs triggered {sm_whole['n_snvs_pass']} PASS SNVs"
+    assert sm_bed["n_snvs_pass"] == 0
+    # Jeffreys posterior mean drops naturally below legacy 3e-7 floor on pure null
+    assert sm_bed["channel_summary"]["pi_som"] < 3.0e-7
+    assert abs(sm_whole["channel_summary"]["pi_som"] - sm_bed["channel_summary"]["pi_som"]) < 1e-9
+    # Bound-hit diagnostics are explicitly exposed
+    for key in ("kappa_sub_at_cap", "kappa_sub_at_floor", "pi_som_at_cap", "pi_som_at_floor", "bound_hit"):
+        assert key in sm_whole["diagnostics"]
+
+
+def test_v041_cram_calibration_parity_above_32_chunks(tmp_path):
+    """CRAM iterators have off==nullptr in htslib; ensure CRAM == BAM calibration above 32 chunks (non-fused path)."""
+    import shutil, subprocess
+    import solvus
+    sam = shutil.which("samtools")
+    if sam is None or not solvus._core.HAVE_HTSLIB:
+        pytest.skip("requires samtools and htslib")
+
+    rng = np.random.default_rng(77)
+    seq = "".join(np.array(list("ACGT"))[rng.integers(0, 4, size=100000)])
+    fa = tmp_path / "ref.fa"
+    fa.write_text(">chr1\n" + "\n".join(seq[i:i+80] for i in range(0, len(seq), 80)) + "\n")
+    subprocess.run([sam, "faidx", str(fa)], check=True)
+
+    t_sam = ["@HD\tVN:1.6\tSO:coordinate", "@SQ\tSN:chr1\tLN:100000"]
+    n_sam = list(t_sam)
+    bed_lines = []
+    qid = 0
+    for idx in range(40):
+        s0 = 1000 + idx * 2000
+        bed_lines.append(f"chr1\t{s0}\t{s0+200}\n")
+        for off in (0, 50, 100):
+            rseq = seq[s0+off:s0+off+100]
+            qual = "I" * 100
+            for _ in range(10):
+                qid += 1
+                t_sam.append(f"t{qid}\t99\tchr1\t{s0+off+1}\t60\t100M\t=\t{s0+off+1}\t100\t{rseq}\t{qual}\tNM:i:0\tAS:i:100\tXS:i:0")
+                n_sam.append(f"n{qid}\t99\tchr1\t{s0+off+1}\t60\t100M\t=\t{s0+off+1}\t100\t{rseq}\t{qual}\tNM:i:0\tAS:i:100\tXS:i:0")
+
+    bed = tmp_path / "iv40.bed"
+    bed.write_text("".join(bed_lines))
+    for lines, nm in ((t_sam, "t"), (n_sam, "n")):
+        sp_f = tmp_path / f"{nm}.sam"
+        sp_f.write_text("\n".join(lines) + "\n")
+        bam_f = tmp_path / f"{nm}.bam"
+        cram_f = tmp_path / f"{nm}.cram"
+        subprocess.run([sam, "sort", "-o", str(bam_f), str(sp_f)], check=True)
+        subprocess.run([sam, "index", str(bam_f)], check=True)
+        r_c = subprocess.run([sam, "view", "-C", "-T", str(fa), "-o", str(cram_f), str(bam_f)], capture_output=True)
+        if r_c.returncode != 0:
+            pytest.skip("samtools CRAM encoding unavailable")
+        subprocess.run([sam, "index", str(cram_f)], check=True)
+
+    sm_bam = solvus.call_somatic(str(tmp_path / "t.bam"), str(fa), str(tmp_path / "ob"), normal_bam=str(tmp_path / "n.bam"), regions_bed=str(bed), threads=2)
+    sm_cram = solvus.call_somatic(str(tmp_path / "t.cram"), str(fa), str(tmp_path / "oc"), normal_bam=str(tmp_path / "n.cram"), regions_bed=str(bed), threads=2)
+    assert sm_bam["channel_summary"]["callable_bp"] > 0
+    assert sm_bam["channel_summary"]["mean_eps_f1r2"] == sm_cram["channel_summary"]["mean_eps_f1r2"]
+    assert sm_bam["channel_summary"]["mean_kappa_sub"] == sm_cram["channel_summary"]["mean_kappa_sub"]
+    assert sm_bam["channel_summary"]["pi_som"] == sm_cram["channel_summary"]["pi_som"]
+    assert sm_cram["channel_summary"]["mean_eps_f1r2"] != 0.0001

@@ -228,9 +228,10 @@ def write_vcf_gz_atomic(out_dir: Path, vcf_text: str) -> Path:
 
 def build_vcf_v43(contigs: list[tuple[str, int]], records: list[dict[str, Any]]) -> str:
     """Format deterministic VCF v4.3 text."""
+    from . import __version__
     lines = [
         "##fileformat=VCFv4.3",
-        "##source=SOLVUSv0.4.0",
+        f"##source=SOLVUSv{__version__}",
     ]
     for cname, clen in contigs:
         lines.append(f"##contig=<ID={cname},length={clen}>")

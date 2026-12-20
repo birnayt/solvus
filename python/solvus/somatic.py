@@ -874,8 +874,9 @@ def call_somatic(
         "callable_bp": int(scan.get("callable_bp", 0)),
         "em_channel_weights": {nm: round(float(em_pi[i]), 5) for i, nm in enumerate(ch_names) if i < len(em_pi)},
     }
+    from . import __version__
     summary: dict[str, Any] = {
-        "version": "0.4.0",
+        "version": __version__,
         "purity": round(purity, 5),
         "dna_fraction": round(dna_frac, 5),
         "ploidy": round(ploidy, 5),
@@ -896,6 +897,17 @@ def call_somatic(
             "n_iter": int(scan.get("n_iter", 1)),
             "max_iter": 121,
             "cap_hit": bool((not scan.get("converged", True)) or cnv_cap_hit),
+            "kappa_sub_at_cap": bool(float(max(ch_info.get("kappa_sub") or [0.0])) >= 25000.0 * (1.0 - 1.0e-9)),
+            "kappa_sub_at_floor": bool(float(min(ch_info.get("kappa_sub") or [25000.0])) <= 200.0 * (1.0 + 1.0e-9)),
+            "pi_som_at_cap": bool(float(ch_info.get("pi_som", 0.0)) >= 2.0e-3 * (1.0 - 1.0e-9)),
+            "pi_som_at_floor": bool(float(ch_info.get("pi_som", 1.0)) <= 1.0e-12 * (1.0 + 1.0e-9)),
+            "pi_som_indel_at_cap": bool(float(ch_info.get("pi_som_indel", 0.0)) >= 2.0e-3 * (1.0 - 1.0e-9)),
+            "bound_hit": bool(
+                (float(max(ch_info.get("kappa_sub") or [0.0])) >= 25000.0 * (1.0 - 1.0e-9))
+                or (float(min(ch_info.get("kappa_sub") or [25000.0])) <= 200.0 * (1.0 + 1.0e-9))
+                or (float(ch_info.get("pi_som", 0.0)) >= 2.0e-3 * (1.0 - 1.0e-9))
+                or (float(ch_info.get("pi_som_indel", 0.0)) >= 2.0e-3 * (1.0 - 1.0e-9))
+            ),
             "nan_count": 0,
             "inf_count": 0,
             "warnings": warnings,

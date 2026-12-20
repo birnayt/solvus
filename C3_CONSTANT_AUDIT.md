@@ -1,7 +1,7 @@
-# SOLVUS v0.4.0 — Constant-Cliff Sensitivity Audit (C3)
+# SOLVUS v0.4.1 — Constant-Cliff Sensitivity Audit (C3)
 
-**Package:** `solvus` `0.4.0` (Apache-2.0) · **Source SHA-256:** `7ac9e3d124354be684f43c2b7015e01016fa6baeedfb4f1da5824b7f1f4f17d0`
-**Scope:** Empirical `0.5x / 1x / 2x` perturbation audit of key scalar modeling constants in `src/solvus_core/` and `python/solvus/`, paired with automated `gate_constant_inventory.py` scanning (`0 FAIL`, `20` pre-existing `WARN` documented in Section 3).
+**Package:** `solvus` `0.4.1` (Apache-2.0) · **Source SHA-256:** `2efb226a867aa5258004b68ed07149cdc10214bad51c99667d2517d0847fdf26`
+**Scope:** Empirical `0.5x / 1x / 2x` perturbation audit of key scalar modeling constants in `src/solvus_core/` and `python/solvus/`, paired with automated `gate_constant_inventory.py` scanning (`0 FAIL`, `27` advisory `WARN` documented in Section 3).
 
 ---
 
@@ -29,8 +29,8 @@ Swept on development datasets (`spp50_20` SNV F1, `ffpe24_null` SNV FP, `traps` 
 | `src/solvus_core/bam_scanner.hpp` | `a0_pi` (SNV rate prior) | `0.5` | `DERIVED` | Jeffreys prior shape for Poisson somatic mutation rate `pi_som ~ Gamma(0.5, n0_pi)`. |
 | `src/solvus_core/bam_scanner.hpp` | `n0_pi` | `1e6 / 2e6 / 4e6` | `HARMLESS_FLAT` | Conjugate Gamma/Beta shrinkage pseudo-denominator (2 Mb) for EB mixture priors. |
 | `src/solvus_core/bam_scanner.hpp` | `kRtbbPriorKappa`, `kRtbbPriorSigma` | `2500.0`, `1.5` | `HARMLESS_FLAT` | Weakly informative log-normal hyperprior on `kappa_sub`. |
-| `src/solvus_core/bam_scanner.hpp` | `kMinKappaSub`, `kMaxKappaSub` | `200.0`, `25000.0` | `NUMERICAL` | Bounds on fitted `kappa_sub` (`25000.0` approaches the Binomial limit; 2 of 6 tested chr20 windows hit this upper bound). |
-| `src/solvus_core/bam_scanner.hpp` | `kMaxCalChunks`, `kMinCalChunkSites` | `16`, `1000` | `INFRA/TILE` | Centered calibration chunk cap and minimum interior normal sites per chunk. |
+| `src/solvus_core/bam_scanner.hpp` | `kMinKappaSub`, `kMaxKappaSub` | `200.0`, `25000.0` | `CLIFF/HEURISTIC` (`ACCEPTED` for v0.4.1; open in `KEPT_CLIFFS.md`, queued `v0.5.0`) | Bounds on fitted `kappa_sub` (reclassified in v0.4.1 binding sweep — see Section 5; 3 of the 6 10 Mb chr20 windows plus 10–25 Mb and full chr20 hit `25000.0`, flagged via `kappa_sub_at_cap`). |
+| `src/solvus_core/bam_scanner.hpp` | `kMaxCalChunks`, `kMinCalChunkSites` | `16`, `1000` | `INFRA/TILE` | Equal-basepair calibration bucket count spanning the full target region, and minimum interior normal sites per chunk. |
 | `src/solvus_core/bam_scanner.hpp` | `kMaxSamMapq`, `kMaxPhredScore` | `254`, `60` | `PHYSICAL` | SAMv1 maximum valid MAPQ (`255` = missing) and Phred quality cap for collapsed reads. |
 | `src/solvus_core/bam_scanner.hpp` | SNV `eps_f1r2/f2r1` floor, `eps_q20` clamp | `2.5e-05`, `0.0002`, `0.05` | `NUMERICAL` | Lower/upper bounds on interior SNV substitution and Q20-29 error rates. |
 | `src/solvus_core/bam_scanner.hpp` | `kappa_n` ratio | `0.6` (`[200, 15000]`) | `HARMLESS_FLAT` | Conservative normal-channel dispersion scaling relative to `kappa_sub` (flat across `0.3 / 0.6 / 1.2` in v0.2.0 sweep). |
@@ -108,11 +108,11 @@ Baseline `v0.3.0` live `0.5x / 1x / 2x` sweep across 5 cached real development p
 | `kTileBp`, `kTileCarryPad`, `kMaxTileCacheBytes`, `kMaxRealignBucketReads`, `kInitRing`, `kInitP1Ring`, `kLgammaIntTableSize` | `src/solvus_core/{bam_scanner,math_utils}.hpp` | `8192`, `256`, `8 MiB`, `2048`, `16384`, `16384`, `16384` | `INFRA/TILE` (`EXEMPT`) | Tiled-streaming / cache / LUT sizing constants. Simultaneously scaled `0.5x / 2x`: **100% byte-identical** VCF, `segments.tsv`, and `summary.json` across `fd_chr20_10m`, `ctdna`, `large_indel`, and `sv_indel_300_1500`. |
 
 **Removed in v0.4.0:** `b0 - 0.5` hard-BIC per-segment concentration gate and `conc_null` asymmetry (replaced by the outlier-robust hierarchical joint `(conc, sigma_p)` `H0` MLE at shared `conc`); `cand_modes[:8]` arbitrary candidate-mode cap before SNV ranking.
-**Shared `KEPT_CLIFFS.md` rows remaining:** `0` (both legacy `v0.2.0` rows resolved). **New `v0.4.0` sensitivity item queued for `v0.5.0`:** `_SIGMA_P_GRID` (`CLIFF/HEURISTIC` at `0.5x` on extreme `sp=0.10` synthetic null; `0` real nulls move), plus `_BAF_P_GRID` / `_LOG_W0X` borderline `10%` margin sensitivity noted above.
+**Shared `KEPT_CLIFFS.md` rows remaining:** `4` (`_SIGMA_P_GRID`, tumor-only default dispersion `2500`, `kMinKappaSub`, `kMaxKappaSub`; both legacy `v0.2.0` rows remain resolved). **New `v0.4.0` sensitivity item queued for `v0.5.0`:** `_SIGMA_P_GRID` (`CLIFF/HEURISTIC` at `0.5x` on extreme `sp=0.10` synthetic null; `0` real nulls move), plus `_BAF_P_GRID` / `_LOG_W0X` borderline `10%` margin sensitivity noted above.
 
-## 3. Pre-Existing `gate_constant_inventory.py` Warnings (20 Total, `0 FAIL`)
+## 3. Advisory `gate_constant_inventory.py` Warnings (`0 FAIL`)
 
-Running `gate_constant_inventory.py` returns **`fail: 0`** across no-base, `HEAD`, `v0.2.0`, and `v0.1.0`, with `23` advisory `WARN` findings (C3_ACCEPTED_CLIFF: 1, C3_EMPIRICAL_CONSTANT: 6, C3_MAGIC_CLAMP: 15, C3_UNDOCUMENTED_NAMED_CONSTANT: 1; `0` `FAIL` across all base refs):
+Running `gate_constant_inventory.py` returns **`fail: 0`** across no-base, `HEAD`, `v0.2.0`, and `v0.1.0`, with `27` advisory `WARN` findings (`C3_ACCEPTED_CLIFF: 5`, `C3_EMPIRICAL_CONSTANT: 6`, `C3_MAGIC_CLAMP: 15`, `C3_UNDOCUMENTED_NAMED_CONSTANT: 1`; `0` `FAIL` across all base refs):
 - `src/solvus_core/bindings.cpp` (1): `:134` `max(..., 0.001)` (switch-error/rate floor).
 - `src/solvus_core/haplotype_realign.hpp` (3): `:22` `clamp(q, 2, 50)` (Phred table bounds); `:284` `max(..., -0.693)` (`-ln 2` log-likelihood bound).
 - `src/solvus_core/models.hpp` (3): `:505` `clamp(rep_bin, 0, 3)` (4-bin array index); `:869` `clamp(..., 0.999999)` (posterior ceiling); `:881` `clamp(..., -1000000)` (finite log-BF floor).
@@ -124,7 +124,7 @@ Running `gate_constant_inventory.py` returns **`fail: 0`** across no-base, `HEAD
 | --- | --- | --- | --- | --- |
 | `src/solvus_core/bam_scanner.hpp` | `kMaxSamMapq` (MAPQ domain) | `0`, `254` | `PHYSICAL` | SAMv1 specification valid MAPQ range (`255` = missing) |
 | `src/solvus_core/bam_scanner.hpp` | `kMaxPhredScore` (BQ clamp) | `0`, `60` | `PHYSICAL` | Standard Phred-scaled quality range (Q0..Q60) |
-| `src/solvus_core/bam_scanner.hpp` | `kMinKappaSub`, `kMaxKappaSub` | `200`, `25000` | `NUMERICAL` | Prevents degenerate Beta-Binomial collapse/overflow in RT-BB MAP |
+| `src/solvus_core/bam_scanner.hpp` | `kMinKappaSub`, `kMaxKappaSub` | `200`, `25000` | `CLIFF/HEURISTIC` (`ACCEPTED` for v0.4.1; open in `KEPT_CLIFFS.md`, queued `v0.5.0`) | Lower/upper clamps on fitted `kappa_sub` (open in `KEPT_CLIFFS.md`, queued for `v0.5.0`; see Section 5) |
 | `src/solvus_core/bam_scanner.hpp` | `kMinKappaN`, `kMaxKappaN` | `200`, `15000` | `NUMERICAL` | Normal-channel Beta-Binomial bounds (`0.6 * kMaxKappaSub`) |
 | `src/solvus_core/bam_scanner.hpp` | `base_r`, `base_q3` floors | `3e-05`, `0.00003` | `NUMERICAL` | Prevents division by near-zero empirical base rate in read-end/BQ multiplier ratios |
 | `src/solvus_core/bam_scanner.hpp` | `bq_err_mult` ratio bounds | `0.3`, `25` | `NUMERICAL` | Domain bounds for monotone Q-tier error multipliers (30..34, 35..39, >=40) |
@@ -134,7 +134,7 @@ Running `gate_constant_inventory.py` returns **`fail: 0`** across no-base, `HEAD
 | `src/solvus_core/bam_scanner.hpp` | `boost1`, `boost2` orientation prior | `0.0001`, `7` | `NUMERICAL` | Bounded log-prior odds boost (`<= exp(7)`) for orientation-biased damage |
 | `src/solvus_core/bam_scanner.hpp` | `rep_snv_mult`, `eps_ins`, `eps_del` | `0.0002`, `80`, `0.0001`, `0.25`, `0.3` | `NUMERICAL` | Repeat-stratified multiplier and indel error-rate domain bounds |
 | `src/solvus_core/bam_scanner.hpp` | `eps_ss`, `eps_dup`, `ref_p` | `0.0001`, `0.0002`, `0.05`, `0.001`, `0.005`, `0.995` | `NUMERICAL` | Duplex/SS error-rate and EM feature-probability guards |
-| `src/solvus_core/bam_scanner.hpp` | `pi_som` EB bounds | `3e-07`, `0.002` | `NUMERICAL` | Somatic rate bounds (`0.3` to `2000` SNVs/Mb) |
+| `src/solvus_core/bam_scanner.hpp` | `pi_som` EB bounds | `1e-12`, `0.002` | `NUMERICAL` | Legacy `3e-07` floor removed in v0.4.1 (replaced by unfloored Jeffreys posterior mean with `1e-12` `log(0)` guard; `0.002` upper cap) |
 | `src/solvus_core/bam_scanner.hpp` | `pi_art_*` EB bounds | `1e-07`, `5e-07`, `0.0002` | `NUMERICAL` | Artifact-channel prior bounds (`0.1` to `200` /Mb) |
 | `src/solvus_core/bam_scanner.hpp` | `conc_v`, `kVafConcGrid` summary | `1.0`, `40`, `50` | `INFRA/TILE` | Moment-matched summary Beta concentration display bound (`kVafConcGrid.back() = 40`) |
 | `src/solvus_core/bam_scanner.hpp` | `vaf_prior` legacy bounds | `0.01`, `0.015`, `0.4`, `0.7`, `0.8`, `0.85`, `12` | `INFRA/TILE` | Replaced in v0.3.0 by exact BMA over `kVafMuGrid x kVafConcGrid` |
@@ -148,4 +148,22 @@ Running `gate_constant_inventory.py` returns **`fail: 0`** across no-base, `HEAD
 | `src/solvus_core/models.hpp` | `bm`, `em`, `log_bf`, `exp` guards | `0.001`, `0.1`, `1000000`, `-700`, `700` | `NUMERICAL` | Pre-existing IEEE-754 exp/log/division overflow-underflow guards |
 
 
-*Summary:* 1 newly flagged `CLIFF/HEURISTIC` (`_SIGMA_P_GRID` at `0.5x` on extreme `sp=0.10` null) is queued for `v0.5.0` alongside `_BAF_P_GRID` resolution sensitivity; all advisory warnings (`23` total, `0` `FAIL`) are accounted for in Section 3.
+*Summary:* `4` open `CLIFF/HEURISTIC` rows (`_SIGMA_P_GRID`, tumor-only `2500`, `kMinKappaSub`, `kMaxKappaSub`) are tracked in `KEPT_CLIFFS.md` and queued for `v0.5.0`; `gate_constant_inventory.py` reports `0` `FAIL` (see Section 5 for the exact v0.4.1 advisory warning counts).
+
+---
+
+## 5. v0.4.1 4-Bound Binding-Regime Sweep & New Calibration Constants
+
+`kMinKappaSub` and `kMaxKappaSub` were swept on both the 5-dataset core set (`fd_chr20_10m`, `ffpe24_gz`, `spp50_20`, `D_unmk_AvsB`, `b69_union_ffpe_vs_fresh`) and on **binding-regime inputs** where fitted `kappa_sub` sits on the clamp:
+
+| Constant | File | Values Swept | Classification | Observed Effect |
+| --- | --- | --- | --- | --- |
+| `kMinKappaSub` | `src/solvus_core/bam_scanner.hpp` | `100 / 200 / 400` | `CLIFF/HEURISTIC` (`ACCEPTED` for v0.4.1; open in `KEPT_CLIFFS.md`, queued `v0.5.0`) | 0 calls move on the 5 non-binding sets. On `COLO829BL chr22` 10x markdup null (binding): fitted `kappa_sub` is `150 / 200 / 400` (`150` is `fit_2d` box floor), false SNVs jump `2 / 5 / 14` (`7x`; indels `1 / 1 / 2`, `pi_som 1.03e-6 / 1.20e-6 / 3.13e-6`). Unfloored MAP queued for `v0.5.0`. |
+| `kMaxKappaSub` | `src/solvus_core/bam_scanner.hpp` | `12500 / 25000 / 50000` | `CLIFF/HEURISTIC` (`ACCEPTED` for v0.4.1; open in `KEPT_CLIFFS.md`, queued `v0.5.0`, flagged via `kappa_sub_at_cap`) | On `b4_nc_chr15` (binding): fitted `kappa_sub` is `12500 / 25000 / 28212.2`, SNV F1 `0.93582 (226/4) / 0.93582 (226/4) / 0.94021 (228/4)` (`+2` TP, `0` FP). On `fd_chr20` 40x null: `12500 / 25000 / 27515.6`, `0/0` FPs. On `fd10m`/`spp50_20`, `12500` drops `-1` and `-3` TP. Binomial-limit replacement queued for `v0.5.0`. |
+| `pi_som` / `pi_som_indel` lower floor | `src/solvus_core/bam_scanner.hpp` | `0 / 1.5e-7 / 3.0e-7 / 6.0e-7` | **REMOVED** (`1.0e-12` `log(0)` guard only) | 0 change on all 3 dev tumor sets; on `b69_union_ffpe_vs_fresh`, FPs rise `0/0/0 -> 1/1/0 -> 3/3/0 -> 6/4/0`. Replaced by unfloored Jeffreys posterior mean. |
+| `pi_som` / `pi_som_indel` upper cap | `src/solvus_core/bam_scanner.hpp` | `1e-3 / 2e-3 / 4e-3` | `HARMLESS_FLAT` | 0 calls moved across all 5 sets; flagged via `pi_som_at_cap` / `pi_som_indel_at_cap`. |
+| `call_tdp_hist` bin cap (`511`) | `src/solvus_core/bam_scanner.hpp` | `511` vs. `65535` | `INFRA/NUMERICAL` | Histogram size 512 (`min(tdp_c, 511)`). Swept to `65535`: calls identical on 2000x ctDNA, traps, and `fd_chr20_10m` (`pi_som 2.268e-5 -> 2.266e-5`). |
+| Fused-calibration switch (`kMaxCalChunks * 2 = 32`) | `src/solvus_core/bam_scanner.hpp` | `32` vs. forced non-fused | `INFRA/RUNTIME` | Pure runtime switch: byte-identical BAM output when forced onto non-fused `calibrate_chunk` on `fd_chr20_10m`, traps, and ctDNA; CRAM guarded via `itr->is_cram`. |
+
+- **Gate scan:** `0 FAIL`, `27 WARN` (`C3_ACCEPTED_CLIFF: 5`, `C3_EMPIRICAL_CONSTANT: 6`, `C3_MAGIC_CLAMP: 15`, `C3_UNDOCUMENTED_NAMED_CONSTANT: 1`; `0` new code clamps) on `gate_constant_inventory.py` (no-base, `--base-ref v0.4.0`, and `--base-ref origin/main`).
+- **Open `CLIFF/HEURISTIC` rows remaining:** `4` (`python/solvus/ploidy.py` `_SIGMA_P_GRID`, tumor-only default dispersion `2500`, `kMinKappaSub`, `kMaxKappaSub`; all queued for `v0.5.0`).

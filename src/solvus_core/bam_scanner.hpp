@@ -33,7 +33,7 @@ inline constexpr int kMinMidMapq = 15;                 // Lower boundary of mid-
 inline constexpr int kDiscordantMapqCap = kMinMidMapq - 1; // Derived cap (14) keeping discordant pairs strictly in the low-MAPQ bin.
 inline constexpr int kSuboptMapqSlope = 2;             // Empirical conservative MAPQ slope per (AS - XS) point (Karlin-Altschul 10*log10(e)*lambda = 6.01 for (+1, -4)).
 inline constexpr int kMinNormalSnvBq = 10;             // Canonical Phred Q10 floor (P_err <= 0.1) for normal SNV pileup counting.
-inline constexpr int kMaxCalChunks = 16;               // Maximum evenly spaced centered chunks sampled for channel calibration.
+inline constexpr int kMaxCalChunks = 16;               // Equal-basepair calibration bucket count spanning the full target region.
 inline constexpr uint64_t kMinCalChunkSites = 1000;    // Minimum interior normal sites in a chunk for per-chunk robust RT-BB pooling.
 inline constexpr double kRtbbPriorKappa = 2500.0;      // Weakly informative log-normal hyperprior median for kappa_sub (HARMLESS_FLAT).
 inline constexpr double kRtbbPriorSigma = 1.5;         // Weakly informative log-normal hyperprior log-SD for kappa_sub (HARMLESS_FLAT).
@@ -2684,17 +2684,22 @@ inline void calibrate_chunk(
 ) {
     int tid = sam_hdr_name2tid(h.th.get(), iv.chrom.c_str());
     if (tid < 0 || iv.end0 <= iv.start0) return;
+    HtsItrPtr itr(sam_itr_queryi(h.ti.get(), tid, static_cast<hts_pos_t>(iv.start0), static_cast<hts_pos_t>(iv.end0)));
+    if (!itr) return;
+    const int ntid = (h.nf && h.ni) ? sam_hdr_name2tid(h.nh.get(), iv.chrom.c_str()) : -1;
+    HtsItrPtr nitr(ntid >= 0 ? sam_itr_queryi(h.ni.get(), ntid, static_cast<hts_pos_t>(iv.start0), static_cast<hts_pos_t>(iv.end0)) : nullptr);
+    // htslib CRAM iterators populate is_cram=1 with off==nullptr/n_off==0; never skip them.
+    const bool t_has = itr->is_cram || (itr->off != nullptr && itr->n_off > 0);
+    const bool n_has = nitr && (nitr->is_cram || (nitr->off != nullptr && nitr->n_off > 0));
+    if (!t_has && !n_has) return;
     constexpr int64_t kPad = 256;
     const int64_t rs0 = std::max<int64_t>(0, iv.start0 - kPad);
     fetch_ref_and_idx(h.fai.get(), iv.chrom, rs0, iv.end0 + kPad, h.sc.ref, h.sc.ref_idx);
     build_ref_packed(h.sc.ref, h.sc.ref_p0, h.sc.ref_p1);
-    const int ntid = (h.nf && h.ni) ? sam_hdr_name2tid(h.nh.get(), iv.chrom.c_str()) : -1;
     ChunkCalState cal;
     cal.init(h.sc, st, iv.start0, iv.end0, rs0, ntid >= 0);
     bam1_t* b = h.b.get();
     {
-        HtsItrPtr itr(sam_itr_queryi(h.ti.get(), tid, static_cast<hts_pos_t>(iv.start0), static_cast<hts_pos_t>(iv.end0)));
-        if (!itr) return;
         while (safe_sam_itr_next(h.tf.get(), itr.get(), b) >= 0) {
             const uint16_t fl = b->core.flag;
             if (fl & (BAM_FUNMAP | BAM_FSECONDARY | BAM_FQCFAIL | BAM_FSUPPLEMENTARY)) continue;
@@ -2708,7 +2713,6 @@ inline void calibrate_chunk(
         }
     }
     if (ntid >= 0) {
-        HtsItrPtr nitr(sam_itr_queryi(h.ni.get(), ntid, static_cast<hts_pos_t>(iv.start0), static_cast<hts_pos_t>(iv.end0)));
         while (nitr && safe_sam_itr_next(h.nf.get(), nitr.get(), b) >= 0) {
             const uint16_t fl = b->core.flag;
             if (fl & (BAM_FUNMAP | BAM_FSECONDARY | BAM_FQCFAIL | BAM_FSUPPLEMENTARY)) continue;
@@ -3774,7 +3778,8 @@ inline void process_chunk(
     ChunkOut& out,
     CalStats* cal_out = nullptr,
     DeferredChunk* deferred = nullptr,
-    bool* n_saw_mi_out = nullptr
+    bool* n_saw_mi_out = nullptr,
+    uint64_t* call_tdp_hist = nullptr
 ) {
     int tid = sam_hdr_name2tid(h.th.get(), iv.chrom.c_str());
     if (tid < 0) return;
@@ -5104,7 +5109,7 @@ inline void process_chunk(
                         }
                         ndp_c = sat16(n_cnt_p[ns4 + rb] + add_n) + n_alt_sum;
                     }
-                    if (tdp_c >= 5u && ndp_c >= 5u) ++out.callable_bp;
+                    if (tdp_c >= 5u && ndp_c >= 5u) { ++out.callable_bp; if (call_tdp_hist) ++call_tdp_hist[std::min<uint32_t>(tdp_c, 511u)]; }
                     if (has_normal && t_indel[t_flush] == 0 && n_indel[t_flush] == 0) {
                         const uint32_t nref_cl = sat16(n_cl_p[ns4 + rb] + add_n);
                         int best_a = -1; uint32_t nalt = 0, noth = 0;
@@ -5745,17 +5750,37 @@ inline ScanResult scan_and_call_htslib(
     int n_threads = std::min(effective_threads(requested_threads), std::max(1, n_chunks));
     (void)n_threads;
 
-    // Deterministic centered calibration over up to kMaxCalChunks evenly spaced chunks
+    // Deterministic full-region calibration: partition ALL chunks into up to kMaxCalChunks equal-bp buckets
+    // so calibration uses 100% of the target region regardless of whether input is 1 chromosome or 250k BED intervals.
     int n_cal = std::min(n_chunks, kMaxCalChunks);
-    std::vector<int> cal_idx(static_cast<size_t>(n_cal));
-    for (int i = 0; i < n_cal; ++i) {
-        cal_idx[static_cast<size_t>(i)] = ((2 * i + 1) * n_chunks) / (2 * n_cal);
+    std::vector<std::vector<int>> cal_buckets(static_cast<std::size_t>(n_cal));
+    std::vector<int> cal_idx(static_cast<std::size_t>(n_cal), -1);
+    std::vector<int> cal_slot(static_cast<std::size_t>(n_chunks), -1);
+    const bool use_fused_cal = (n_chunks <= kMaxCalChunks * 2);
+    if (n_cal > 0) {
+        int64_t cum_bp = 0;
+        const int64_t denom_bp = std::max<int64_t>(1, total_bp);
+        for (int ci = 0; ci < n_chunks; ++ci) {
+            int bi = static_cast<int>((cum_bp * n_cal) / denom_bp);
+            if (bi >= n_cal) bi = n_cal - 1;
+            cal_buckets[static_cast<std::size_t>(bi)].push_back(ci);
+            cum_bp += std::max<int64_t>(0, chunks[static_cast<std::size_t>(ci)].end0 - chunks[static_cast<std::size_t>(ci)].start0);
+        }
+        // Keep fused single-pass calibration on the first chunk of each bucket when n_chunks is small (no defer blowup).
+        if (use_fused_cal) {
+            for (int bi = 0; bi < n_cal; ++bi) {
+                if (!cal_buckets[static_cast<std::size_t>(bi)].empty()) {
+                    const int ci0 = cal_buckets[static_cast<std::size_t>(bi)][0];
+                    cal_idx[static_cast<std::size_t>(bi)] = ci0;
+                    cal_slot[static_cast<std::size_t>(ci0)] = bi;
+                }
+            }
+        }
     }
     std::vector<CalStats> cal_parts(static_cast<std::size_t>(n_cal));
     std::vector<DeferredChunk> cal_deferred(static_cast<std::size_t>(n_cal));
     std::vector<uint8_t> cal_n_saw_mi(static_cast<std::size_t>(n_cal), 0);
-    std::vector<int> cal_slot(static_cast<std::size_t>(n_chunks), -1);
-    for (int i = 0; i < n_cal; ++i) cal_slot[static_cast<std::size_t>(cal_idx[static_cast<std::size_t>(i)])] = i;
+    std::array<uint64_t, 512> global_tdp_hist{};
     CalStats merged_cal;
     std::vector<ChunkOut> chunk_outs(static_cast<std::size_t>(n_chunks));
     std::vector<int> chunk_order(static_cast<std::size_t>(n_chunks));
@@ -5802,17 +5827,27 @@ inline ScanResult scan_and_call_htslib(
             #pragma omp critical
             { if (err_msg.empty()) err_msg = ex.what(); }
         }
+        std::array<uint64_t, 512> loc_tdp_hist{};
         #pragma omp for schedule(dynamic, 1)
         for (int i = 0; i < n_cal; ++i) {
             if (!ok) continue;
             try {
-                const int ci = cal_idx[static_cast<std::size_t>(i)];
-                bool n_mi = false;
-                process_chunk(th, chunks[static_cast<std::size_t>(ci)], empty_ch, has_normal,
-                              chunk_outs[static_cast<std::size_t>(ci)],
-                              &cal_parts[static_cast<std::size_t>(i)],
-                              &cal_deferred[static_cast<std::size_t>(i)], &n_mi);
-                cal_n_saw_mi[static_cast<std::size_t>(i)] = static_cast<uint8_t>(n_mi);
+                bool n_mi_any = false;
+                const auto& bkt = cal_buckets[static_cast<std::size_t>(i)];
+                for (std::size_t j = 0; j < bkt.size(); ++j) {
+                    const int ci = bkt[j];
+                    if (use_fused_cal && j == 0 && cal_slot[static_cast<std::size_t>(ci)] == i) {
+                        bool n_mi = false;
+                        process_chunk(th, chunks[static_cast<std::size_t>(ci)], empty_ch, has_normal,
+                                      chunk_outs[static_cast<std::size_t>(ci)],
+                                      &cal_parts[static_cast<std::size_t>(i)],
+                                      &cal_deferred[static_cast<std::size_t>(i)], &n_mi, loc_tdp_hist.data());
+                        if (n_mi) n_mi_any = true;
+                    } else {
+                        calibrate_chunk(th, chunks[static_cast<std::size_t>(ci)], cal_parts[static_cast<std::size_t>(i)]);
+                    }
+                }
+                cal_n_saw_mi[static_cast<std::size_t>(i)] = static_cast<uint8_t>(n_mi_any);
             } catch (const std::exception& ex) {
                 #pragma omp critical
                 { if (err_msg.empty()) err_msg = ex.what(); }
@@ -5828,12 +5863,14 @@ inline ScanResult scan_and_call_htslib(
                 }
                 res.channel = fit_channel_model(merged_cal, &cal_parts);
                 // Fused calibration pass parsed MI/RX unconditionally; exact iff ch.has_umi is true OR zero MI/RX tags appeared.
-                cal_reusable = res.channel.has_umi || (merged_cal.n_reads_mi == 0 && !any_n_mi);
+                cal_reusable = use_fused_cal && (res.channel.has_umi || (merged_cal.n_reads_mi == 0 && !any_n_mi));
                 if (!cal_reusable) {
                     for (int i = 0; i < n_cal; ++i) {
                         const int ci = cal_idx[static_cast<std::size_t>(i)];
-                        chunk_outs[static_cast<std::size_t>(ci)] = ChunkOut{};
-                        cal_deferred[static_cast<std::size_t>(i)].clear();
+                        if (ci >= 0) {
+                            chunk_outs[static_cast<std::size_t>(ci)] = ChunkOut{};
+                            cal_deferred[static_cast<std::size_t>(i)].clear();
+                        }
                     }
                 }
                 // Deterministic LPT scheduling by BGZF compressed byte span descending to avoid single-chunk tail stalls.
@@ -5876,6 +5913,7 @@ inline ScanResult scan_and_call_htslib(
                 cal_ok = false;
             }
         }
+        if (!cal_reusable) loc_tdp_hist.fill(0);
         #pragma omp for schedule(dynamic, 1)
         for (int oi = 0; oi < n_chunks; ++oi) {
             if (!ok || !cal_ok) continue;
@@ -5885,12 +5923,17 @@ inline ScanResult scan_and_call_htslib(
                 if (slot >= 0) {
                     run_finish_deferred(th, i, slot);
                 } else {
-                    process_chunk(th, chunks[static_cast<std::size_t>(i)], res.channel, has_normal, chunk_outs[static_cast<std::size_t>(i)]);
+                    process_chunk(th, chunks[static_cast<std::size_t>(i)], res.channel, has_normal,
+                                  chunk_outs[static_cast<std::size_t>(i)], nullptr, nullptr, nullptr, loc_tdp_hist.data());
                 }
             } catch (const std::exception& ex) {
                 #pragma omp critical
                 { if (err_msg.empty()) err_msg = ex.what(); }
             }
+        }
+        #pragma omp critical
+        {
+            for (std::size_t b = 0; b < 512; ++b) global_tdp_hist[b] += loc_tdp_hist[b];
         }
     }
 #else
@@ -5899,17 +5942,25 @@ inline ScanResult scan_and_call_htslib(
         th.open(tumor_bam, normal_bam, ref_fasta);
         bool any_n_mi = false;
         for (int i = 0; i < n_cal; ++i) {
-            const int ci = cal_idx[static_cast<std::size_t>(i)];
-            bool n_mi = false;
-            process_chunk(th, chunks[static_cast<std::size_t>(ci)], empty_ch, has_normal,
-                          chunk_outs[static_cast<std::size_t>(ci)],
-                          &cal_parts[static_cast<std::size_t>(i)],
-                          &cal_deferred[static_cast<std::size_t>(i)], &n_mi);
-            if (n_mi) any_n_mi = true;
+            const auto& bkt = cal_buckets[static_cast<std::size_t>(i)];
+            for (std::size_t j = 0; j < bkt.size(); ++j) {
+                const int ci = bkt[j];
+                if (use_fused_cal && j == 0 && cal_slot[static_cast<std::size_t>(ci)] == i) {
+                    bool n_mi = false;
+                    process_chunk(th, chunks[static_cast<std::size_t>(ci)], empty_ch, has_normal,
+                                  chunk_outs[static_cast<std::size_t>(ci)],
+                                  &cal_parts[static_cast<std::size_t>(i)],
+                                  &cal_deferred[static_cast<std::size_t>(i)], &n_mi, global_tdp_hist.data());
+                    if (n_mi) any_n_mi = true;
+                } else {
+                    calibrate_chunk(th, chunks[static_cast<std::size_t>(ci)], cal_parts[static_cast<std::size_t>(i)]);
+                }
+            }
             merged_cal.add(cal_parts[static_cast<std::size_t>(i)]);
         }
         res.channel = fit_channel_model(merged_cal, &cal_parts);
-        cal_reusable = res.channel.has_umi || (merged_cal.n_reads_mi == 0 && !any_n_mi);
+        cal_reusable = use_fused_cal && (res.channel.has_umi || (merged_cal.n_reads_mi == 0 && !any_n_mi));
+        if (!cal_reusable) global_tdp_hist.fill(0);
         for (int i = 0; i < n_chunks; ++i) {
             const int slot = cal_reusable ? cal_slot[static_cast<std::size_t>(i)] : -1;
             if (slot >= 0) {
@@ -5919,7 +5970,8 @@ inline ScanResult scan_and_call_htslib(
                     chunk_outs[static_cast<std::size_t>(i)] = ChunkOut{};
                     cal_deferred[static_cast<std::size_t>(cal_slot[static_cast<std::size_t>(i)])].clear();
                 }
-                process_chunk(th, chunks[static_cast<std::size_t>(i)], res.channel, has_normal, chunk_outs[static_cast<std::size_t>(i)]);
+                process_chunk(th, chunks[static_cast<std::size_t>(i)], res.channel, has_normal,
+                              chunk_outs[static_cast<std::size_t>(i)], nullptr, nullptr, nullptr, global_tdp_hist.data());
             }
         }
     }
@@ -6070,7 +6122,7 @@ inline ScanResult scan_and_call_htslib(
     // conjugate KL prior (kVafPriorInfo = 2.0) using exact Gamma-Poisson thinned-process marginal evidence,
     // and update pi_som with the exact conjugate posterior mean (S + a0_pi) / (N * p_det_bar + n0_pi).
     // pi_som_indel and pi_art_shared_indel are updated jointly on uniquely mappable (rep_bin == 0) indels.
-    if (res.callable_bp > 0 && !res.candidates.empty()) {
+    if (res.callable_bp > 0) {
         const double n0_pi = 2.0e6;
         const double n_call = static_cast<double>(res.callable_bp);
         constexpr int kNumMu = 9;                        // Number of log-spaced mean nodes in the BMA Beta VAF-prior grid.
@@ -6114,13 +6166,22 @@ inline ScanResult scan_and_call_htslib(
             double p1 = dn * f * std::exp((dn - 1.0) * lq);
             return std::clamp(-std::expm1(-x) - p1, 1e-12, 1.0);
         };
-        double n_bar = (merged_cal.t_call_sites > 0)
-            ? std::max(2.0, static_cast<double>(merged_cal.t_cov_dpsum) / static_cast<double>(merged_cal.t_call_sites))
-            : 30.0;
         // Jeffreys prior shape a0 = 0.5 for the Poisson somatic mutation rate pi_som ~ Gamma(0.5, n0_pi).
         const double a0_pi = 0.5;
+        uint64_t hist_tot = 0;
+        for (int d = 5; d < 512; ++d) hist_tot += global_tdp_hist[static_cast<std::size_t>(d)];
         std::array<double, kVafGrid> pdet_bar_g{};
-        for (int g = 0; g < kVafGrid; ++g) pdet_bar_g[g] = binom_ge2(n_bar, kVafPts[g]);
+        if (hist_tot > 0) {
+            const double inv_ht = 1.0 / static_cast<double>(hist_tot);
+            for (int g = 0; g < kVafGrid; ++g) {
+                double s = 0.0;
+                for (int d = 5; d < 512; ++d) {
+                    const uint64_t cnt = global_tdp_hist[static_cast<std::size_t>(d)];
+                    if (cnt > 0) s += static_cast<double>(cnt) * binom_ge2(static_cast<double>(d), kVafPts[g]);
+                }
+                pdet_bar_g[g] = std::clamp(s * inv_ht, 1e-12, 1.0);
+            }
+        }
         std::array<double, kNumVafModels> pdet_bar_m{};
         for (int m = 0; m < kNumVafModels; ++m) {
             double s = 0.0;
@@ -6151,6 +6212,8 @@ inline ScanResult scan_and_call_htslib(
                 if (c.rep_bin != 0) continue;
                 // Estimate mixture priors on uniquely mapped loci so paralogous/segdup regions do not inflate artifact priors.
                 if (c.mq_alt[2] <= c.mq_alt[0] + c.mq_alt[1]) continue;
+                const int32_t td_eb = c.t_ss_alt + c.t_k_dup + c.t_ss_ref + (c.t_n_dup - c.t_k_dup);
+                if (td_eb < 5 || (has_normal && c.n_dp < 5)) continue;
                 if (c.is_indel) {
                     double ri = cc.score.post;
                     sum_r_ind_rb0 += ri;
@@ -6245,14 +6308,15 @@ inline ScanResult scan_and_call_htslib(
             double new_a = mean_v * conc_v;
             double new_b = (1.0 - mean_v) * conc_v;
 
-            double new_pi = std::clamp((sum_r_rb0 + a0_pi) / (n_call * p_det_bar + n0_pi), 3.0e-7, 2.0e-3);
+            // Jeffreys Gamma(0.5, n0_pi) posterior mean is strictly positive for any count (including zero); 1e-12 guards log(0) only.
+            double new_pi = std::clamp((sum_r_rb0 + a0_pi) / (n_call * p_det_bar + n0_pi), 1.0e-12, 2.0e-3);
             double new_pi_or = std::clamp((0.5 * sum_r_or + 0.2) / (n_call + n0_pi), 1.0e-7, 2.0e-4);
             double new_pi_str = std::clamp((0.5 * sum_r_str + 0.2) / (n_call + n0_pi), 1.0e-7, 2.0e-4);
             double new_pi_end = std::clamp((sum_r_end + 0.2) / (n_call + n0_pi), 1.0e-7, 2.0e-4);
             double new_pi_sh = std::clamp((sum_r_sh + 1.0) / (n_call + n0_pi), 5.0e-7, 2.0e-4);
             double p_det_ind = (sum_w_ind > 1e-6) ? std::clamp(sum_r_ind_rb0 / sum_w_ind, 0.35, 1.0) : 1.0;
             double n_call_ind0 = n_call * rb0_ind_frac;
-            double new_pi_ind = std::clamp((sum_r_ind_rb0 / p_det_ind + 3.0) / (n_call_ind0 + n0_pi), 3.0e-7, 2.0e-3);
+            double new_pi_ind = std::clamp((sum_r_ind_rb0 / p_det_ind + 3.0) / (n_call_ind0 + n0_pi), 1.0e-12, 2.0e-3);
             double new_pi_sh_ind = std::clamp((sum_r_ind_sh + 1.0) / (n_call + n0_pi), 5.0e-7, 2.0e-4);
             double dlp = std::abs(std::log(new_pi) - std::log(res.channel.pi_som));
             double dlpo = std::abs(std::log(new_pi_or) - std::log(res.channel.pi_art_orient));
