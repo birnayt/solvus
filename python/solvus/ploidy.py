@@ -19,6 +19,8 @@ except ImportError:  # pragma: no cover
 # Canonical hierarchical CNV/ploidy constants (all dimensionless, continuous, and self-normalizing)
 _MAX_TOTAL_CN = 8
 _LRR_T_DF = 4.0  # Student-t degrees of freedom for segment-level LRR residuals
+_SIGMA_SEG_GRID = np.concatenate([[0.0], np.geomspace(0.002, 0.35, 36)])  # Shared H0/H1 segment-level LRR residual SD grid
+_SIGMA_SEG_GRID.setflags(write=False)
 _OUTLIER_T_DF = 3.0  # Broad heavy-tailed LRR outlier component (shared under H0 and H1)
 _OUTLIER_SIGMA_FLOOR = 0.35  # Minimum log2-ratio scale for the shared outlier/polymorphic component
 _OUTLIER_FRAC = 0.02  # Prior fraction of polymorphic/paralogous outlier segments (shared under H0 and H1)
@@ -374,6 +376,24 @@ class _StatePriorTable:
         self.log_fact_ch = gammaln(ch + 1.0)
         self.log_part_ch = np.log((sa + sb) // 4 + 1.0)
         self.log_hd_w = math.log(_HOMDEL_PRIOR_W)
+        # Freeze state descriptors and precompute exact total-CN groups for _sigma_seg_profile.
+        self.ct.setflags(write=False)
+        self.is_even.setflags(write=False)
+        ct_u, ct_inv = np.unique(self.ct, return_inverse=True)
+        ct_u.setflags(write=False)
+        self._ct_u = ct_u
+        self._ct_groups = tuple(np.flatnonzero(ct_inv == c) for c in range(ct_u.size))
+        self._even_ct_idx = np.asarray(
+            [c for c, cols in enumerate(self._ct_groups) if np.any(self.is_even[cols])],
+            dtype=np.int64,
+        )
+        self._even_ct_groups = tuple(
+            cols[self.is_even[cols]] for cols in (self._ct_groups[int(c)] for c in self._even_ct_idx)
+        )
+        self._even_is_slice2 = bool(
+            self._even_ct_idx.size > 0
+            and np.array_equal(self._even_ct_idx, np.arange(0, ct_u.size, 2))
+        )
 
     def log_prior_0x(self, psi: float) -> np.ndarray:
         """Analytical Poisson(c; psi) / (floor(c/2) + 1) prior (unbiased by max_cn truncation)."""
@@ -432,40 +452,155 @@ def _eval_marginal_cn(
     return tot, best_comp, best_lp
 
 
+def _group_logsumexp(mat: np.ndarray, cols: np.ndarray) -> np.ndarray:
+    """Row-wise logsumexp over a column subset, preserving -inf for all--inf rows."""
+    if cols.size == 1:
+        return mat[:, cols[0]]
+    sub = mat[:, cols]
+    lse = _logsumexp(sub, axis=1)
+    rmax = np.max(sub, axis=1)
+    if np.any(np.isneginf(rmax)):
+        return np.where(np.isneginf(rmax), -np.inf, lse)
+    return lse
+
+
+def _sigma_seg_profile(
+    lrr: np.ndarray, se: np.ndarray, baf_conv: np.ndarray, p_grid: np.ndarray,
+    priors: _StatePriorTable, rho: float, psi: float, sig_grid: np.ndarray,
+    ll_baf_out: np.ndarray,
+) -> np.ndarray:
+    """Exact profile log-likelihood over sig_grid, collapsing states with identical total CN."""
+    n_s = lrr.size
+    n_m = sig_grid.size
+    if n_s == 0:
+        return np.zeros(n_m, dtype=np.float64)
+    dg = max(rho * psi + 2.0 * (1.0 - rho), 1.0e-3)
+    ds = np.maximum(rho * priors.ct + 2.0 * (1.0 - rho), 1.0e-3)
+    p_maj = np.clip((rho * priors.sa + (1.0 - rho)) / ds, float(p_grid[0]), float(p_grid[-1]))
+    ll_b = _interp_baf_rows(baf_conv, p_grid, p_maj)  # (S, K)
+    lp0 = priors.log_prior_0x(psi)
+    lp2 = priors.log_prior_2x(psi)
+
+    # Collapse states sharing total CN (identical Student-t LRR term) before profiling sigma_seg.
+    ct_u = priors._ct_u
+    n_c = ct_u.size
+    b0_all = ll_b + lp0[None, :]
+    b2_all = ll_b + lp2[None, :]
+    b0 = np.empty((n_s, n_c), dtype=np.float64)
+    for c, cols in enumerate(priors._ct_groups):
+        b0[:, c] = _group_logsumexp(b0_all, cols)
+
+    even_ok = bool(priors._even_ct_idx.size > 0 and np.all(lp2[~priors.is_even] < -1.0e20))
+    if even_ok:
+        even_c = priors._even_ct_idx
+        even_groups = priors._even_ct_groups
+        use_slice2 = priors._even_is_slice2
+    else:
+        even_c = None
+        even_groups = priors._ct_groups
+        use_slice2 = False
+    n_e = len(even_groups)
+    b2 = np.empty((n_s, n_e), dtype=np.float64)
+    for j, cols in enumerate(even_groups):
+        b2[:, j] = _group_logsumexp(b2_all, cols)
+
+    ds_u = np.maximum(rho * ct_u + 2.0 * (1.0 - rho), 1.0e-3)
+    mu_u = np.log2(ds_u / dg)
+    d2 = (lrr[:, None] - mu_u[None, :]) ** 2  # (S, C)
+    se_sq = se * se
+    sig_sq = sig_grid * sig_grid + _SIGMA_LRR_FLOOR * _SIGMA_LRR_FLOOR
+    half_df1 = 0.5 * (_LRR_T_DF + 1.0)
+    half_odf1 = 0.5 * (_OUTLIER_T_DF + 1.0)
+    inlier_c = _LOG_INLIER + _STUDENT_T_C
+    outlier_c = _LOG_OUTLIER + _OUTLIER_T_C
+    use_df4 = _LRR_T_DF == 4.0
+
+    chunk = 64
+    tot0 = np.zeros(n_m, dtype=np.float64)
+    tot2 = np.zeros(n_m, dtype=np.float64)
+
+    if use_df4:
+        m0 = np.max(b0, axis=1)
+        m0_s = np.where(np.isfinite(m0), m0, 0.0)
+        w0 = np.exp(np.clip(b0 - m0_s[:, None], -700.0, 0.0))
+        m2 = np.max(b2, axis=1)
+        m2_s = np.where(np.isfinite(m2), m2, 0.0)
+        w2 = np.exp(np.clip(b2 - m2_s[:, None], -700.0, 0.0))
+        buf_s = min(chunk, n_s)
+        buf = np.empty((n_m, buf_s, n_c), dtype=np.float64)
+        buf2 = np.empty((n_m, buf_s, n_c), dtype=np.float64)
+        buf_e = np.empty((n_m, buf_s, n_e), dtype=np.float64)
+
+    for s0 in range(0, n_s, chunk):
+        s1 = min(n_s, s0 + chunk)
+        sc = s1 - s0
+        sig = np.sqrt(se_sq[None, s0:s1] + sig_sq[:, None])  # (M, sc)
+        log_sig = np.log(sig)
+        inv_df_s2 = 1.0 / (_LRR_T_DF * sig * sig)
+        sig_out = np.maximum(_OUTLIER_SIGMA_FLOOR, 3.0 * sig)
+        lrr_c = lrr[s0:s1]
+        lo_c = (
+            outlier_c
+            - np.log(sig_out)
+            - half_odf1 * np.log1p((lrr_c[None, :] ** 2) / (_OUTLIER_T_DF * sig_out * sig_out))
+            + ll_baf_out[None, s0:s1]
+        )
+        base = inlier_c - log_sig
+        b0_blk = b0[s0:s1, :]
+        b2_blk = b2[s0:s1, :]
+        d2_blk = d2[s0:s1, :]
+
+        if use_df4:
+            # Exact df=4 identity: (1 + x)^(-5/2) = inv_t^2 * sqrt(inv_t), avoiding log1p/exp in the 3D kernel.
+            kv = buf[:, :sc, :]
+            tmp = buf2[:, :sc, :]
+            ke = buf_e[:, :sc, :]
+            np.multiply(d2_blk[None, :, :], inv_df_s2[:, :, None], out=kv)
+            kv += 1.0
+            np.reciprocal(kv, out=kv)
+            np.sqrt(kv, out=tmp)
+            kv *= kv
+            kv *= tmp
+            kv_e = kv[:, :, ::2] if use_slice2 else (kv if even_c is None else kv[:, :, even_c])
+            np.multiply(kv_e, w2[None, s0:s1, :], out=ke)
+            s_in2 = np.sum(ke, axis=2)
+            np.multiply(kv, w0[None, s0:s1, :], out=kv)
+            s_in0 = np.sum(kv, axis=2)
+
+            log_s0 = m0_s[None, s0:s1] + np.log(np.maximum(s_in0, 1.0e-300))
+            log_s2 = m2_s[None, s0:s1] + np.log(np.maximum(s_in2, 1.0e-300))
+            # Per-(m, s) log-space fallback prevents underflow drift on extreme LRR outliers.
+            bad0 = ~np.isfinite(s_in0) | (s_in0 <= 1.0e-250)
+            if np.any(bad0):
+                rm, cs = np.nonzero(bad0)
+                x_sel = d2_blk[cs, :] * inv_df_s2[rm, cs, None]
+                log_s0[rm, cs] = _logsumexp(-half_df1 * np.log1p(x_sel) + b0_blk[cs, :], axis=1)
+            bad2 = ~np.isfinite(s_in2) | (s_in2 <= 1.0e-250)
+            if np.any(bad2):
+                rm, cs = np.nonzero(bad2)
+                d2_e = d2_blk[:, ::2] if use_slice2 else (d2_blk if even_c is None else d2_blk[:, even_c])
+                x_sel = d2_e[cs, :] * inv_df_s2[rm, cs, None]
+                log_s2[rm, cs] = _logsumexp(-half_df1 * np.log1p(x_sel) + b2_blk[cs, :], axis=1)
+            in0 = base + log_s0
+            in2 = base + log_s2
+        else:
+            ll_k = -half_df1 * np.log1p(d2_blk[None, :, :] * inv_df_s2[:, :, None])
+            ll_k_e = ll_k[:, :, ::2] if use_slice2 else (ll_k if even_c is None else ll_k[:, :, even_c])
+            in0 = base + _logsumexp(ll_k + b0_blk[None, :, :], axis=2)
+            in2 = base + _logsumexp(ll_k_e + b2_blk[None, :, :], axis=2)
+
+        tot0 += np.sum(np.logaddexp(in0, lo_c), axis=1)
+        tot2 += np.sum(np.logaddexp(in2, lo_c), axis=1)
+    return np.logaddexp(_LOG_W0X + tot0, _LOG_W2X + tot2)
+
+
 def _best_sigma_seg(
     lrr: np.ndarray, se: np.ndarray, baf_conv: np.ndarray, p_grid: np.ndarray,
     priors: _StatePriorTable, rho: float, psi: float, sig_grid: np.ndarray,
     ll_baf_out: np.ndarray,
 ) -> float:
-    """Vectorized profile maximization of segment-level excess LRR SD sigma_seg."""
-    dg = max(rho * psi + 2.0 * (1.0 - rho), 1.0e-3)
-    ds = np.maximum(rho * priors.ct + 2.0 * (1.0 - rho), 1.0e-3)
-    mu = np.log2(ds / dg)
-    p_maj = np.clip((rho * priors.sa + (1.0 - rho)) / ds, float(p_grid[0]), float(p_grid[-1]))
-    ll_b = _interp_baf_rows(baf_conv, p_grid, p_maj)  # (S, K)
-    lp0 = priors.log_prior_0x(psi)
-    lp2 = priors.log_prior_2x(psi)
-    d2 = (lrr[:, None] - mu[None, :]) ** 2  # (S, K)
-    sig = np.sqrt(se[None, :] ** 2 + sig_grid[:, None] ** 2 + _SIGMA_LRR_FLOOR ** 2)  # (M, S)
-    log_sig = np.log(sig)
-    inv_df_s2 = 1.0 / (_LRR_T_DF * sig * sig)
-    sig_out = np.maximum(_OUTLIER_SIGMA_FLOOR, 3.0 * sig)
-    ll_out = _OUTLIER_T_C - np.log(sig_out) - 0.5 * (_OUTLIER_T_DF + 1.0) * np.log1p((lrr[None, :] ** 2) / (_OUTLIER_T_DF * sig_out * sig_out)) + ll_baf_out[None, :]
-
-    half_df1 = 0.5 * (_LRR_T_DF + 1.0)
-    n_s = lrr.size
-    tot0 = np.zeros(sig_grid.size, dtype=np.float64)
-    tot2 = np.zeros(sig_grid.size, dtype=np.float64)
-    for s0 in range(0, n_s, 128):
-        s1 = min(n_s, s0 + 128)
-        ll_l = _STUDENT_T_C - log_sig[:, s0:s1, None] - half_df1 * np.log1p(d2[None, s0:s1, :] * inv_df_s2[:, s0:s1, None])
-        emit = ll_l + ll_b[None, s0:s1, :]
-        in0 = _logsumexp(emit + lp0[None, None, :], axis=2)
-        in2 = _logsumexp(emit + lp2[None, None, :], axis=2)
-        lo_c = _LOG_OUTLIER + ll_out[:, s0:s1]
-        tot0 += np.sum(np.logaddexp(_LOG_INLIER + in0, lo_c), axis=1)
-        tot2 += np.sum(np.logaddexp(_LOG_INLIER + in2, lo_c), axis=1)
-    tot = np.logaddexp(_LOG_W0X + tot0, _LOG_W2X + tot2)
+    """Exact vectorized profile maximization of segment-level excess LRR SD sigma_seg."""
+    tot = _sigma_seg_profile(lrr, se, baf_conv, p_grid, priors, rho, psi, sig_grid, ll_baf_out)
     return float(sig_grid[int(np.argmax(tot))])
 
 
@@ -490,7 +625,7 @@ def _eval_diploid_null(
 ) -> float:
     """Profile-maximized diploid null H0: state (1, 1) with free sigma_seg >= 0 and delta_lrr ~ N(0, sigma_delta^2)."""
     sd = _SIGMA_DELTA_LRR if sigma_delta is None else float(sigma_delta)
-    sig_grid = np.concatenate([[0.0], np.geomspace(0.002, 0.35, 36)])
+    sig_grid = _SIGMA_SEG_GRID
     sig = np.sqrt(se[:, None] ** 2 + sig_grid[None, :] ** 2 + _SIGMA_LRR_FLOOR ** 2)
     log_sig = np.log(sig)
     inv_df_s2 = 1.0 / (_LRR_T_DF * sig * sig)
@@ -1303,7 +1438,6 @@ def _infer_cnv_ploidy_impl(
         has_snv = False
 
     sd_lrr = float(_SIGMA_DELTA_LRR)
-    sig_fine = np.concatenate([[0.0], np.geomspace(0.002, 0.30, 18)])
     cn_modes: list[dict[str, Any]] = []
     for r0, p0 in modes:
         r, p = r0, p0
@@ -1316,7 +1450,7 @@ def _infer_cnv_ploidy_impl(
             key=lambda sp_c: _eval_marginal_cn(lv_d, sev, baf_convs[sp_c], p_grid, priors, r, p, 0.02, ll_bo_raw)[0],
         )
         sp = best_sp_init
-        ss = _best_sigma_seg(lv_d, sev, baf_convs[sp], p_grid, priors, r, p, sig_fine, ll_bo_raw)
+        ss = _best_sigma_seg(lv_d, sev, baf_convs[sp], p_grid, priors, r, p, _SIGMA_SEG_GRID, ll_bo_raw)
         if sd_lrr > 0.0:
             dl = _best_delta_lrr(lv, sev, baf_convs[sp], p_grid, priors, r, p, ss, ll_bo_raw, dl, wide=True)
             lv_d = lv - dl
@@ -1326,7 +1460,7 @@ def _infer_cnv_ploidy_impl(
                 key=lambda sp_c: _eval_marginal_cn(lv_d, sev, baf_convs[sp_c], p_grid, priors, r, p, ss, ll_bo_raw)[0],
             )
             bc = baf_convs[sp]
-            ss = _best_sigma_seg(lv_d, sev, bc, p_grid, priors, r, p, sig_fine, ll_bo_raw)
+            ss = _best_sigma_seg(lv_d, sev, bc, p_grid, priors, r, p, _SIGMA_SEG_GRID, ll_bo_raw)
             if sd_lrr > 0.0:
                 dl = _best_delta_lrr(lv, sev, bc, p_grid, priors, r, p, ss, ll_bo_raw, dl, wide=False)
                 lv_d = lv - dl
