@@ -177,6 +177,7 @@ def write_vcf_gz_atomic(out_dir: Path, vcf_text: str) -> Path:
     if bgzip_bin:
         fd_tmp, tmp_gz = tempfile.mkstemp(prefix=".somatic.vcf.gz.", suffix=".tmp", dir=str(out_dir))
         os.close(fd_tmp)
+        tmp_tbi = f"{tmp_gz}.tbi"
         try:
             proc = subprocess.run(
                 [bgzip_bin, "-c", "-@", "1"],
@@ -189,27 +190,39 @@ def write_vcf_gz_atomic(out_dir: Path, vcf_text: str) -> Path:
                 f.write(proc.stdout)
                 f.flush()
                 os.fsync(f.fileno())
-            tmp_tbi = tmp_gz + ".tbi"
             if tabix_bin:
                 subprocess.run([tabix_bin, "-f", "-p", "vcf", str(tmp_gz)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             check_safe_output_path(vcf_gz)
+            check_safe_output_path(vcf_tbi)
             os.replace(tmp_gz, vcf_gz)
             if os.path.isfile(tmp_tbi):
-                check_safe_output_path(vcf_tbi)
                 os.replace(tmp_tbi, vcf_tbi)
+            elif os.path.lexists(vcf_tbi):
+                os.unlink(vcf_tbi)
             return vcf_gz
+        except UnsafeOutputError:
+            for p in (tmp_gz, tmp_tbi):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+            raise
         except Exception:
-            try:
-                os.unlink(tmp_gz)
-            except OSError:
-                pass
+            for p in (tmp_gz, tmp_tbi):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
             # Fallback to deterministic gzip below
     import io
 
     buf = io.BytesIO()
     with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0) as gz:
         gz.write(raw_bytes)
+    check_safe_output_path(vcf_tbi)
     atomic_write_bytes(vcf_gz, buf.getvalue())
+    if os.path.lexists(vcf_tbi):
+        os.unlink(vcf_tbi)
     return vcf_gz
 
 

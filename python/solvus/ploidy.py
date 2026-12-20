@@ -91,7 +91,6 @@ def _estimate_baf_conc(alt: np.ndarray, dp: np.ndarray, seg_offsets: np.ndarray,
         conc_grid = (40.0, 60.0, 90.0, 140.0, 220.0, 350.0, 700.0, 0.0)
         p_grid = np.linspace(0.50, 0.995, 25, dtype=np.float64)
         rows_i = np.arange(len(good))
-        log_lens = np.log(np.maximum(lens_a.astype(np.float64), 10.0))
         log_tot = math.log(max(int(sub_alt.size), 20))
         best_c = 40.0
         best_bic = 1.0e300
@@ -613,7 +612,11 @@ def infer_cnv_ploidy(
     w_raw = np.asarray(seg_weights, dtype=np.float64)
     if not (np.all(np.isfinite(lrr)) and np.all(np.isfinite(w_raw))):
         raise ValueError("Non-finite value (NaN/Inf) in seg_lrr or seg_weights")
-    for _nm, _arr in (("snp_dp_t", snp_dp_t), ("snp_alt_t", snp_alt_t), ("snv_dp_t", snv_dp_t), ("snv_alt_t", snv_alt_t)):
+    for _nm, _arr in (
+        ("snp_seg", snp_seg), ("snp_dp_t", snp_dp_t), ("snp_alt_t", snp_alt_t),
+        ("snp_ps", snp_ps), ("snp_phase", snp_phase),
+        ("snv_seg", snv_seg), ("snv_dp_t", snv_dp_t), ("snv_alt_t", snv_alt_t),
+    ):
         if _arr is not None and not np.all(np.isfinite(np.asarray(_arr, dtype=np.float64))):
             raise ValueError(f"Non-finite value (NaN/Inf) in {_nm}")
     n_segs = lrr.size
@@ -630,8 +633,13 @@ def infer_cnv_ploidy(
             "diagnostics": {"converged": True, "n_iter": 0, "max_iter": 500, "cap_hit": False, "nan_count": 0, "inf_count": 0, "warnings": ["empty_segments"]},
         }
 
-    w_med = float(np.median(w_raw[w_raw > 0])) if (w_raw > 0).any() else 1.0
-    seg_w = np.where(w_raw > 0, np.clip(w_raw / w_med, 0.05, 20.0) * 10.0, 0.0)  # ~10 effective bins per typical segment
+    if np.any(w_raw < 0.0):
+        raise ValueError("Negative value in seg_weights")
+    if not (w_raw > 0.0).any():
+        raise ValueError("seg_weights must contain at least one positive weight")
+    w_pos = w_raw
+    w_med = float(np.median(w_pos[w_pos > 0]))
+    seg_w = np.where(w_pos > 0, np.clip(w_pos / w_med, 0.05, 20.0) * 10.0, 0.0)  # ~10 effective bins per typical segment
     sseg = np.asarray(snp_seg, dtype=np.int64)
     sdp = np.asarray(snp_dp_t, dtype=np.int32)
     salt = np.asarray(snp_alt_t, dtype=np.int32)
@@ -785,15 +793,15 @@ def infer_cnv_ploidy(
             )
             r = float(opt.x)
             _, nm, nn = _assign_states(lrr, seg_w, baf_table, p_grid, sa, sb, r, p, sigma_lrr)
-            p_new = float(np.sum(w_raw * (nm + nn)) / max(np.sum(w_raw), 1e-6))
+            p_new = float(np.sum(w_pos * (nm + nn)) / max(np.sum(w_pos), 1e-6))
             if abs(p_new - p) < 1e-4 and abs(r - r_prev) < 1e-3:
                 p = p_new
                 break
             p = 0.5 * p + 0.5 * p_new
         _, nm, nn = _assign_states(lrr, seg_w, baf_table, p_grid, sa, sb, r, p, sigma_lrr)
-        psi_hat = float(np.sum(w_raw * (nm + nn)) / max(np.sum(w_raw), 1e-6))
+        psi_hat = float(np.sum(w_pos * (nm + nn)) / max(np.sum(w_pos), 1e-6))
         # Gauge-reduced twin is already included in candidate modes; select strictly by continuous joint objective.
-        frac_wgd = float(np.sum(w_raw[nm >= 2]) / max(np.sum(w_raw), 1e-6))
+        frac_wgd = float(np.sum(w_pos[nm >= 2]) / max(np.sum(w_pos), 1e-6))
         is_wgd = frac_wgd >= 0.50
         # Deduplicate nearly identical refined modes
         if any(abs(r - x["rho"]) < 0.015 and abs(psi_hat - x["psi"]) < 0.05 and is_wgd == x["is_wgd"] for x in refined):

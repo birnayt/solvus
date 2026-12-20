@@ -83,6 +83,8 @@ def call_sc_cnv(
     gpos = np.asarray(gene_pos, dtype=np.float64).ravel()
     if not (np.all(np.isfinite(Xq)) and np.all(np.isfinite(Xr)) and np.all(np.isfinite(gpos))):
         raise ValueError("Non-finite value (NaN/Inf) in call_sc_cnv input arrays")
+    if np.any(Xq < 0.0) or np.any(Xr < 0.0):
+        raise ValueError("Negative count value in X_query or X_ref")
     nq, G = Xq.shape
     nr = Xr.shape[0]
     if nq == 0 or nr == 0 or G == 0:
@@ -130,6 +132,10 @@ def call_sc_cnv(
         aalt = np.asarray(allele_alt, dtype=np.float64) if allele_alt is not None else None
         if (adp is not None and not np.all(np.isfinite(adp))) or (aalt is not None and not np.all(np.isfinite(aalt))):
             raise ValueError("Non-finite value (NaN/Inf) in allele_dp or allele_alt")
+        if (adp is not None and np.any(adp < 0.0)) or (aalt is not None and np.any(aalt < 0.0)):
+            raise ValueError("Negative count value in allele_dp or allele_alt")
+        if adp is not None and aalt is not None and np.any(aalt > adp):
+            raise ValueError("allele_alt exceeds allele_dp")
         for c in set(achr.tolist()):
             if c not in chroms:
                 chroms.append(c)
