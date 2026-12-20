@@ -1,5 +1,5 @@
-#include <cstring>
 #include <pybind11/numpy.h>
+#include <cstring>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -55,6 +55,7 @@ solvus::LocusCounts counts_from_dict(const py::dict& d) {
     c.alt_idx = get_i32(d, "alt_idx", 1);
     c.hplen = get_i32(d, "hplen", 1);
     c.rep_bin = get_i32(d, "rep_bin", 0);
+    c.indel_len = get_i32(d, "indel_len", 1);
     get_arr_i32(d, "k_q", c.k_q);
     get_arr_i32(d, "n_q", c.n_q);
     c.k_q3_f1r2 = get_i32(d, "k_q3_f1r2", 0);
@@ -113,6 +114,10 @@ solvus::ChannelModel channel_from_dict(const py::dict& d) {
     get_arr_f64(d, "kappa_del", ch.kappa_del);
     get_arr_f64(d, "eps_ins_n", ch.eps_ins_n);
     get_arr_f64(d, "eps_del_n", ch.eps_del_n);
+    ch.eps_ins_long = ch.eps_ins;
+    ch.eps_del_long = ch.eps_del;
+    get_arr_f64(d, "eps_ins_long", ch.eps_ins_long);
+    get_arr_f64(d, "eps_del_long", ch.eps_del_long);
     get_arr_f64(d, "end_err_mult", ch.end_err_mult);
     get_arr_f64(d, "bq_err_mult", ch.bq_err_mult);
     ch.eps_q20 = get_f64(d, "eps_q20", ch.eps_q20);
@@ -156,6 +161,18 @@ py::dict channel_to_dict(const solvus::ChannelModel& ch) {
     d["pi_art_strand"] = ch.pi_art_strand;
     d["pi_art_end"] = ch.pi_art_end;
     d["pi_art_shared"] = ch.pi_art_shared;
+    d["pi_art_shared_indel"] = ch.pi_art_shared_indel;
+    d["rep_snv_kappa"] = std::vector<double>(ch.rep_snv_kappa.begin(), ch.rep_snv_kappa.end());
+    d["eps_ins"] = std::vector<double>(ch.eps_ins.begin(), ch.eps_ins.end());
+    d["eps_del"] = std::vector<double>(ch.eps_del.begin(), ch.eps_del.end());
+    d["eps_ins_n"] = std::vector<double>(ch.eps_ins_n.begin(), ch.eps_ins_n.end());
+    d["eps_del_n"] = std::vector<double>(ch.eps_del_n.begin(), ch.eps_del_n.end());
+    d["eps_ins_long"] = std::vector<double>(ch.eps_ins_long.begin(), ch.eps_ins_long.end());
+    d["eps_del_long"] = std::vector<double>(ch.eps_del_long.begin(), ch.eps_del_long.end());
+    d["kappa_ins"] = std::vector<double>(ch.kappa_ins.begin(), ch.kappa_ins.end());
+    d["kappa_del"] = std::vector<double>(ch.kappa_del.begin(), ch.kappa_del.end());
+    d["isize_median"] = ch.isize_median;
+    d["isize_sigma"] = ch.isize_sigma;
     d["vaf_alpha"] = ch.vaf_alpha;
     d["vaf_beta"] = ch.vaf_beta;
     d["has_umi"] = ch.has_umi;
@@ -337,6 +354,40 @@ double py_ploidy_segment_loglik(
         return solvus::ploidy_segment_loglik(lrr, alt.data(), dp.data(), m, rho, psi, n_a, n_b, sigma_lrr);
     }
     return solvus::ploidy_segment_loglik(lrr, nullptr, nullptr, 0, rho, psi, n_a, n_b, sigma_lrr);
+}
+
+
+std::pair<double, double> py_fit_rtbb_map(
+    const std::vector<std::array<uint64_t, 4>>& hist_v,
+    const std::vector<uint64_t>& dpsum_v,
+    const std::vector<uint64_t>& sites_v,
+    double pi_g, double mu0, double kap0,
+    double mu_lo, double mu_hi, double kap_lo, double kap_hi,
+    double sig_k, double sig_m
+) {
+    constexpr int NB = 24; // Matches CalStats::kRtbbBins log-depth histogram width.
+    std::array<std::array<uint64_t, 4>, NB> h{};
+    std::array<uint64_t, NB> dp{}, st{};
+    size_t m = std::min<size_t>({NB, hist_v.size(), dpsum_v.size(), sites_v.size()});
+    for (size_t i = 0; i < m; ++i) { h[i] = hist_v[i]; dp[i] = dpsum_v[i]; st[i] = sites_v[i]; }
+    return solvus::fit_rtbb_map<NB>(h, dp, st, pi_g, mu0, kap0, mu_lo, mu_hi, kap_lo, kap_hi, sig_k, sig_m);
+}
+
+std::tuple<double, double, double> py_fit_rtbb3_map(
+    const std::vector<std::array<uint64_t, 6>>& hist_v,
+    const std::vector<uint64_t>& dpsum_v,
+    const std::vector<uint64_t>& sites_v,
+    double pi_g, double mu0, double kap0,
+    double mu_lo, double mu_hi, double kap_lo, double kap_hi,
+    double sig_k, double sig_m
+) {
+    constexpr int NB = 24; // Matches CalStats::kRtbbBins log-depth histogram width.
+    std::array<std::array<uint64_t, 6>, NB> h{};
+    std::array<uint64_t, NB> dp{}, st{};
+    size_t m = std::min<size_t>({NB, hist_v.size(), dpsum_v.size(), sites_v.size()});
+    for (size_t i = 0; i < m; ++i) { h[i] = hist_v[i]; dp[i] = dpsum_v[i]; st[i] = sites_v[i]; }
+    auto r = solvus::fit_rtbb3_map<NB>(h, dp, st, pi_g, mu0, kap0, mu_lo, mu_hi, kap_lo, kap_hi, sig_k, sig_m);
+    return {r.mu, r.kappa, r.pi_sh};
 }
 
 std::tuple<double, double, double, double, double, double> py_score_somatic_locus(
@@ -579,4 +630,16 @@ PYBIND11_MODULE(_core, m) {
           py::arg("n_a"), py::arg("n_b"), py::arg("sigma_lrr"));
     m.def("score_somatic_locus", &py_score_somatic_locus,
           py::arg("counts"), py::arg("channel"));
+    m.def("fit_rtbb_map", &py_fit_rtbb_map,
+          py::arg("hist"), py::arg("dpsum"), py::arg("sites"),
+          py::arg("pi_g"), py::arg("mu0"), py::arg("kap0"),
+          py::arg("mu_lo") = 1e-7, py::arg("mu_hi") = 0.25,
+          py::arg("kap_lo") = 0.5, py::arg("kap_hi") = 40000.0,
+          py::arg("sig_k") = 1.5, py::arg("sig_m") = 2.0);
+    m.def("fit_rtbb3_map", &py_fit_rtbb3_map,
+          py::arg("hist"), py::arg("dpsum"), py::arg("sites"),
+          py::arg("pi_g"), py::arg("mu0"), py::arg("kap0"),
+          py::arg("mu_lo") = 1e-7, py::arg("mu_hi") = 0.25,
+          py::arg("kap_lo") = 0.5, py::arg("kap_hi") = 40000.0,
+          py::arg("sig_k") = 1.5, py::arg("sig_m") = 2.5);
 }

@@ -15,8 +15,35 @@ try:
 except ImportError:  # pragma: no cover
     _core = None  # type: ignore[assignment]
 
+# Canonical hierarchical CNV/ploidy constants (all dimensionless, continuous, and self-normalizing)
+_MAX_TOTAL_CN = 8
+_LRR_T_DF = 4.0  # Student-t degrees of freedom for segment-level LRR residuals
+_OUTLIER_T_DF = 3.0  # Broad heavy-tailed LRR outlier component (shared under H0 and H1)
+_OUTLIER_SIGMA_FLOOR = 0.35  # Minimum log2-ratio scale for the shared outlier/polymorphic component
+_OUTLIER_FRAC = 0.02  # Prior fraction of polymorphic/paralogous outlier segments (shared under H0 and H1)
+_SIGMA_LRR_FLOOR = 0.004  # Guard against degenerate zero-variance LRR singularity when se == 0
+_HOMDEL_PRIOR_W = 0.02  # Relative prior weight on whole-segment homozygous deletion (0, 0)
+_SIGMA_P_GRID = (0.0, 0.004, 0.008, 0.014, 0.022, 0.035, 0.055)  # Segment-level BAF random-effect SDs
+_BAF_P_GRID = np.linspace(0.5, 0.998, 100, dtype=np.float64)
+_NULL_BIC_PARAMS = 5.0  # Global parameters in marginalized H1: (rho, psi, sigma_seg, sigma_p, conc/class)
+_CONC_MIN = 35.0
+_CONC_MAX = 5000.0
+_LOG_W0X = math.log(0.75)  # Mild diploid-parsimony prior (75% undoubled / 25% WGD)
+_LOG_W2X = math.log(0.25)
 
-def _allowed_states(max_cn: int = 8) -> tuple[np.ndarray, np.ndarray]:
+
+def _logsumexp(a: np.ndarray, axis: int = -1, keepdims: bool = False) -> np.ndarray:
+    """Numerically stable log-sum-exp without importing scipy.special.logsumexp overhead."""
+    m = np.max(a, axis=axis, keepdims=True)
+    m_safe = np.where(np.isfinite(m), m, 0.0)
+    s = np.sum(np.exp(np.clip(a - m_safe, -700.0, 0.0)), axis=axis, keepdims=True)
+    out = m_safe + np.log(np.maximum(s, 1.0e-300))
+    if not keepdims:
+        out = np.squeeze(out, axis=axis)
+    return out
+
+
+def _allowed_states(max_cn: int = _MAX_TOTAL_CN) -> tuple[np.ndarray, np.ndarray]:
     sa, sb = [], []
     for na in range(max_cn + 1):
         for nb in range(na + 1):
@@ -26,57 +53,105 @@ def _allowed_states(max_cn: int = 8) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(sa, dtype=np.int32), np.asarray(sb, dtype=np.int32)
 
 
+def _build_baf_kernel(p_grid: np.ndarray, sigma_p: float) -> np.ndarray | None:
+    """Reflected-Gaussian transition kernel K(g_out, g_in) on folded p_major in [0.5, 1)."""
+    if sigma_p <= 1.0e-6:
+        return None
+    d1 = (p_grid[None, :] - p_grid[:, None]) / sigma_p
+    d2 = ((1.0 - p_grid[None, :]) - p_grid[:, None]) / sigma_p
+    k = np.exp(np.clip(-0.5 * d1 * d1, -700.0, 0.0)) + np.exp(np.clip(-0.5 * d2 * d2, -700.0, 0.0))
+    k /= np.maximum(k.sum(axis=1, keepdims=True), 1.0e-300)
+    return k
+
+
+_BAF_KERNELS: dict[float, np.ndarray | None] = {
+    sp: _build_baf_kernel(_BAF_P_GRID, sp) for sp in _SIGMA_P_GRID
+}
+
+
+def _convolve_baf_table(baf_table: np.ndarray, p_grid: np.ndarray, sigma_p: float) -> np.ndarray:
+    """Marginalize segment BAF log-likelihood rows over a reflected-Gaussian random effect."""
+    if sigma_p <= 1.0e-6 or baf_table.size == 0:
+        return baf_table
+    k = _BAF_KERNELS.get(sigma_p) if p_grid is _BAF_P_GRID else _build_baf_kernel(p_grid, sigma_p)
+    if k is None:
+        return baf_table
+    m = np.max(baf_table, axis=1, keepdims=True)
+    eb = np.exp(np.clip(baf_table - m, -700.0, 0.0))
+    return m + np.log(np.maximum(eb @ k.T, 1.0e-300))
+
+
 def _log_binom_vec(k: np.ndarray, n: np.ndarray, p: np.ndarray, k_min: int = 0, conc: float = 0.0) -> np.ndarray:
+    llu, lpd, _, _ = _log_binom_and_trunc(k, n, p, k_min=k_min, conc=conc)
+    return llu - lpd
+
+
+def _log_binom_and_trunc(
+    k: np.ndarray, n: np.ndarray, p: np.ndarray, k_min: int = 0, conc: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return (ll_untrunc, log_p_det, p_lt, ek_lt) for exact left-truncated (Beta-)Binomial EM."""
     pc = np.clip(p, 1.0e-12, 1.0 - 1.0e-12)
-    if 0.0 < conc < 1.0e5:
+    is_bb = 0.0 < conc < 1.0e5
+    if is_bb:
         a = pc * conc
         b = (1.0 - pc) * conc
         log_norm = gammaln(n + 1.0) - gammaln(n + conc) - gammaln(a) - gammaln(b) + gammaln(conc)
-        ll = log_norm - gammaln(k + 1.0) - gammaln(n - k + 1.0) + gammaln(k + a) + gammaln(n - k + b)
-        if 2 <= k_min <= 64:
-            # Exact Beta-Binomial left-truncation survival probability 1 - sum_{j=0}^{k_min-1} BB(j | n, a, b)
-            p_lt = np.zeros_like(pc, dtype=np.float64)
-            for j in range(k_min):
-                nmj = np.maximum(n - j, 0.0)
+        llu = log_norm - gammaln(k + 1.0) - gammaln(n - k + 1.0) + gammaln(k + a) + gammaln(n - k + b)
+    else:
+        lc = gammaln(n + 1.0) - gammaln(k + 1.0) - gammaln(n - k + 1.0)
+        llu = lc + k * np.log(pc) + (n - k) * np.log1p(-pc)
+    if k_min < 2:
+        z = np.zeros_like(pc, dtype=np.float64)
+        return llu, z, z, z
+    p_lt = np.zeros_like(pc, dtype=np.float64)
+    ek_lt = np.zeros_like(pc, dtype=np.float64)
+    if k_min <= 64:
+        log_n1 = gammaln(n + 1.0)
+        log_pc = np.log(pc)
+        log_1mpc = np.log1p(-pc)
+        for j in range(k_min):
+            nmj = np.maximum(n - j, 0.0)
+            if is_bb:
                 lp = log_norm - gammaln(j + 1.0) - gammaln(nmj + 1.0) + gammaln(j + a) + gammaln(nmj + b)
-                p_lt += np.where(n >= j, np.exp(np.clip(lp, -700.0, 0.0)), 0.0)
-            p_ge = np.where(n >= k_min, np.clip(1.0 - p_lt, 1.0e-12, 1.0), 1.0)
-            ll = ll - np.log(p_ge)
-        elif k_min > 64:
-            b_param = np.maximum(n - k_min + 1.0, 1.0)
-            p_ge = np.where(n >= k_min, betainc(float(k_min), b_param, pc), 1.0)
-            ll = ll - np.log(np.clip(p_ge, 1.0e-12, 1.0))
-        return ll
-    lc = gammaln(n + 1.0) - gammaln(k + 1.0) - gammaln(n - k + 1.0)
-    ll = lc + k * np.log(pc) + (n - k) * np.log1p(-pc)
-    if k_min >= 2:
+            else:
+                lp = log_n1 - gammaln(j + 1.0) - gammaln(nmj + 1.0) + float(j) * log_pc + nmj * log_1mpc
+            pj = np.where(n >= j, np.exp(np.clip(lp, -700.0, 0.0)), 0.0)
+            p_lt += pj
+            ek_lt += pj * float(j)
+    else:
         b_param = np.maximum(n - k_min + 1.0, 1.0)
-        p_ge = np.where(n >= k_min, betainc(float(k_min), b_param, pc), 1.0)
-        ll = ll - np.log(np.clip(p_ge, 1.0e-12, 1.0))
-    return ll
+        p_ge_raw = np.where(n >= k_min, betainc(float(k_min), b_param, pc), 1.0)
+        p_lt = np.clip(1.0 - p_ge_raw, 0.0, 1.0)
+        ek_lt = p_lt * np.minimum(n * pc, float(k_min - 1))
+    p_ge = np.where(n >= k_min, np.clip(1.0 - p_lt, 1.0e-12, 1.0), 1.0)
+    p_lt_c = np.where(n >= k_min, np.clip(p_lt, 0.0, 1.0 - 1.0e-12), 0.0)
+    return llu, np.log(p_ge), p_lt_c, np.where(n >= k_min, ek_lt, 0.0)
 
 
-def _estimate_baf_conc(alt: np.ndarray, dp: np.ndarray, seg_offsets: np.ndarray, threads: int = 1) -> float:
-    """Empirical-Bayes Beta-Binomial concentration estimate across informative segments."""
+def _estimate_baf_conc_pair(
+    alt: np.ndarray, dp: np.ndarray, seg_offsets: np.ndarray, threads: int = 1,
+) -> tuple[float, float]:
+    """Empirical-Bayes Beta-Binomial concentration estimates: (conc_alt, conc_null)."""
     n_segs = seg_offsets.size - 1
     if _core is not None:
         good = [s for s in range(n_segs) if int(seg_offsets[s + 1] - seg_offsets[s]) >= 25]
         if not good:
-            return 0.0
-        if len(good) > 24:
-            pick = np.linspace(0, len(good) - 1, 24, dtype=np.int64)
+            return 0.0, 0.0
+        if len(good) > 64:
+            pick = np.linspace(0, len(good) - 1, 64, dtype=np.int64)
             good = [good[int(i)] for i in pick]
         chunks_a: list[np.ndarray] = []
         chunks_d: list[np.ndarray] = []
         lens: list[int] = []
+        per_seg_cap = max(500, 65536 // max(len(good), 1))
         for s in good:
             lo, hi = int(seg_offsets[s]), int(seg_offsets[s + 1])
             m = hi - lo
-            if m > 250:
-                sel = np.linspace(lo, hi - 1, 250, dtype=np.int64)
+            if m > per_seg_cap:
+                sel = np.linspace(lo, hi - 1, per_seg_cap, dtype=np.int64)
                 chunks_a.append(alt[sel])
                 chunks_d.append(dp[sel])
-                lens.append(250)
+                lens.append(per_seg_cap)
             else:
                 chunks_a.append(alt[lo:hi])
                 chunks_d.append(dp[lo:hi])
@@ -86,27 +161,59 @@ def _estimate_baf_conc(alt: np.ndarray, dp: np.ndarray, seg_offsets: np.ndarray,
         lens_a = np.asarray(lens, dtype=np.int64)
         sub_off = np.zeros(len(good) + 1, dtype=np.int64)
         np.cumsum(lens_a, out=sub_off[1:])
-        # Profile likelihood over (conc, p_maj) per segment with BIC gate on p_maj > 0.5:
-        # unbiased on pure balanced nulls and uncontaminated on wholly imbalanced tumors.
-        conc_grid = (40.0, 60.0, 90.0, 140.0, 220.0, 350.0, 700.0, 0.0)
-        p_grid = np.linspace(0.50, 0.995, 25, dtype=np.float64)
+        nt = int(threads)
+
+        # Exact null-only MLE (p_major = 0.5) via bounded Brent over log(conc)
+        pg0 = np.array([0.5], dtype=np.float64)
+        def _nll0(c: float) -> float:
+            return -float(np.sum(_core.precompute_baf_table(sub_alt, sub_dp, None, None, sub_off, pg0, 0.02, c, nt)))
+        b0 = _nll0(0.0)
+        opt0 = minimize_scalar(
+            lambda lc: _nll0(math.exp(lc)),
+            bounds=(math.log(_CONC_MIN), math.log(_CONC_MAX)),
+            method="bounded",
+            options={"xatol": 0.04, "maxiter": 10},
+        )
+        conc_null = float(math.exp(opt0.x)) if float(opt0.fun) < b0 - 0.5 else 0.0
+
+        # Profile BIC over (conc, p_maj) per segment on a fine continuous log-scale
+        p_grid = np.linspace(0.50, 0.998, 20, dtype=np.float64)
         rows_i = np.arange(len(good))
         log_tot = math.log(max(int(sub_alt.size), 20))
-        best_c = 40.0
-        best_bic = 1.0e300
-        for c in conc_grid:
-            tbl = _core.precompute_baf_table(sub_alt, sub_dp, None, None, sub_off, p_grid, 0.02, c, int(threads))
+        def _neg_bic_nsig(c: float) -> tuple[float, int]:
+            tbl = _core.precompute_baf_table(sub_alt, sub_dp, None, None, sub_off, p_grid, 0.02, c, nt)
             ll0 = tbl[:, 0]
             bi = np.argmax(tbl, axis=1)
             lmax = tbl[rows_i, bi]
             sig = (bi > 0) & (2.0 * (lmax - ll0) > log_tot)
             ll_tot = float(np.sum(np.where(sig, lmax, ll0)))
             n_par = int(np.sum(sig))
-            bic = -2.0 * ll_tot + n_par * log_tot
-            if bic < best_bic:
-                best_bic = bic
-                best_c = c
-        return float(best_c)
+            return -2.0 * ll_tot + n_par * log_tot, n_par
+
+        v_cn, nsig_cn = _neg_bic_nsig(conc_null)
+        if nsig_cn == 0:
+            return conc_null, conc_null
+
+        conc_grid = [float(x) for x in np.geomspace(_CONC_MIN, 2500.0, 10)] + [0.0]
+        vals = [_neg_bic_nsig(c)[0] for c in conc_grid]
+        bi = int(np.argmin(vals))
+        best_c = conc_grid[bi]
+        best_v = vals[bi]
+        if best_c > 0.0 and 0 < bi < len(conc_grid) - 1:
+            lo_lc = math.log(conc_grid[bi - 1])
+            hi_lc = math.log(conc_grid[bi + 1] if conc_grid[bi + 1] > 0.0 else _CONC_MAX)
+            opt = minimize_scalar(
+                lambda lc: _neg_bic_nsig(math.exp(lc))[0],
+                bounds=(lo_lc, hi_lc),
+                method="bounded",
+                options={"xatol": 0.04, "maxiter": 6},
+            )
+            if float(opt.fun) < best_v:
+                best_c = math.exp(float(opt.x))
+                best_v = float(opt.fun)
+        if v_cn <= best_v:
+            best_c = conc_null
+        return float(best_c), conc_null
 
     phis = []
     med_dps = []
@@ -126,17 +233,23 @@ def _estimate_baf_conc(alt: np.ndarray, dp: np.ndarray, seg_offsets: np.ndarray,
         med_dps.append(float(np.median(n)))
         seg_ns.append(m_ok)
     if not phis:
-        return 0.0
+        return 0.0, 0.0
     med_m = float(np.median(seg_ns)) if seg_ns else 100.0
     se_phi = math.sqrt(2.0 / max(med_m, 10.0))
     phi_hat = float(np.percentile(phis, 20)) + 0.8416 * se_phi
     if phi_hat <= 1.001:
-        return 0.0
+        return 0.0, 0.0
     ndp = float(np.median(med_dps))
-    conc = (ndp - 1.0) / max(phi_hat - 1.0, 1e-4) - 1.0
+    conc = (ndp - 1.0) / max(phi_hat - 1.0, 1.0e-4) - 1.0
     if conc >= 1.0e5:
-        return 0.0
-    return float(np.clip(conc, 40.0, 1.0e5))
+        return 0.0, 0.0
+    c_val = float(np.clip(conc, _CONC_MIN, 1.0e5))
+    return c_val, c_val
+
+
+def _estimate_baf_conc(alt: np.ndarray, dp: np.ndarray, seg_offsets: np.ndarray, threads: int = 1) -> float:
+    """Empirical-Bayes Beta-Binomial concentration estimate across informative segments."""
+    return _estimate_baf_conc_pair(alt, dp, seg_offsets, threads=threads)[0]
 
 
 def _estimate_switch_error(
@@ -201,28 +314,221 @@ def _interp_baf_rows(baf_table: np.ndarray, p_grid: np.ndarray, p_query: np.ndar
     return out
 
 
-def _assign_states(
-    seg_lrr: np.ndarray, seg_w: np.ndarray, baf_table: np.ndarray, p_grid: np.ndarray,
-    sa: np.ndarray, sb: np.ndarray, rho: float, psi: float, sigma_lrr: float,
-    delta_lrr: float = 0.0, t_df: float = 4.0,
+class _StatePriorTable:
+    """Cached normalized karyotype log-priors: undoubled (0x) and doubled (2x WGD)."""
+
+    def __init__(self, sa: np.ndarray, sb: np.ndarray) -> None:
+        self.sa = sa
+        self.sb = sb
+        self.ct = (sa + sb).astype(np.float64)
+        self.is_even = (sa % 2 == 0) & (sb % 2 == 0)
+        self.is_homdel = (sa == 0) & (sb == 0)
+        self.log_fact_ct = gammaln(self.ct + 1.0)
+        self.log_part_ct = np.log((sa + sb) // 2 + 1.0)
+        ch = self.ct * 0.5
+        self.ch = ch
+        self.log_fact_ch = gammaln(ch + 1.0)
+        self.log_part_ch = np.log((sa + sb) // 4 + 1.0)
+        self.log_hd_w = math.log(_HOMDEL_PRIOR_W)
+
+    def log_prior_0x(self, psi: float) -> np.ndarray:
+        """Analytical Poisson(c; psi) / (floor(c/2) + 1) prior (unbiased by max_cn truncation)."""
+        ps = max(psi, 1.0e-3)
+        lp = self.ct * math.log(ps) - ps - self.log_fact_ct - self.log_part_ct
+        return np.where(self.is_homdel, lp + self.log_hd_w, lp)
+
+    def log_prior_2x(self, psi: float) -> np.ndarray:
+        """Exact doubled-karyotype prior (2*n_A, 2*n_B) matching Poisson(psi/2) without truncation bias."""
+        psi_half = max(0.5 * psi, 0.5)
+        lp = np.where(
+            self.is_even,
+            self.ch * math.log(psi_half) - psi_half - self.log_fact_ch - self.log_part_ch,
+            -1.0e30,
+        )
+        return np.where(self.is_homdel, lp + self.log_hd_w, lp)
+
+
+_STUDENT_T_C = float(gammaln(0.5 * (_LRR_T_DF + 1.0)) - gammaln(0.5 * _LRR_T_DF) - 0.5 * math.log(_LRR_T_DF * math.pi))
+_OUTLIER_T_C = float(gammaln(0.5 * (_OUTLIER_T_DF + 1.0)) - gammaln(0.5 * _OUTLIER_T_DF) - 0.5 * math.log(_OUTLIER_T_DF * math.pi))
+_LOG_INLIER = math.log(1.0 - _OUTLIER_FRAC)
+_LOG_OUTLIER = math.log(_OUTLIER_FRAC)
+
+
+def _eval_marginal_cn(
+    lrr: np.ndarray, se: np.ndarray, baf_conv: np.ndarray, p_grid: np.ndarray,
+    priors: _StatePriorTable, rho: float, psi: float, sig_seg: float,
+    ll_baf_out: np.ndarray,
 ) -> tuple[float, np.ndarray, np.ndarray]:
-    n_segs = seg_lrr.size
-    if n_segs == 0:
-        return 0.0, np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.int32)
-    dg = max(rho * psi + 2.0 * (1.0 - rho), 1e-3)
-    ct = (sa + sb).astype(np.float64)
-    ds = np.maximum(rho * ct + 2.0 * (1.0 - rho), 1e-3)
-    mu_lrr = np.log2(ds / dg) + delta_lrr
-    p_maj = np.clip((rho * sa + (1.0 - rho)) / ds, 0.5, 0.9999)
-    prior = -0.05 * (ct - psi) ** 2 - 0.5 * ((sa == 0) & (sb == 0))
-    sig2 = max(sigma_lrr, 1e-3) ** 2
-    d = seg_lrr[:, None] - mu_lrr[None, :]
-    ll_l = -seg_w[:, None] * (0.5 * (t_df + 1.0)) * np.log1p((d * d) / (t_df * sig2))
-    ll_b = _interp_baf_rows(baf_table, p_grid, p_maj)
-    sc = ll_l + ll_b + prior[None, :]
-    bk = np.argmax(sc, axis=1)
-    tot = float(np.sum(sc[np.arange(n_segs), bk]))
-    return tot, sa[bk].astype(np.int32, copy=True), sb[bk].astype(np.int32, copy=True)
+    """Exact marginalized CN log-likelihood over discrete states and {0x, 2x} karyotype classes."""
+    sig = np.sqrt(se * se + sig_seg * sig_seg + _SIGMA_LRR_FLOOR * _SIGMA_LRR_FLOOR)
+    dg = max(rho * psi + 2.0 * (1.0 - rho), 1.0e-3)
+    ds = np.maximum(rho * priors.ct + 2.0 * (1.0 - rho), 1.0e-3)
+    mu = np.log2(ds / dg)
+    p_maj = np.clip((rho * priors.sa + (1.0 - rho)) / ds, float(p_grid[0]), float(p_grid[-1]))
+    d = lrr[:, None] - mu[None, :]
+    ll_l = _STUDENT_T_C - np.log(sig[:, None]) - 0.5 * (_LRR_T_DF + 1.0) * np.log1p((d * d) / (_LRR_T_DF * sig[:, None] ** 2))
+    ll_b = _interp_baf_rows(baf_conv, p_grid, p_maj)
+    ll_emit = ll_l + ll_b
+
+    sig_out = np.maximum(_OUTLIER_SIGMA_FLOOR, 3.0 * sig)
+    ll_out = _OUTLIER_T_C - np.log(sig_out) - 0.5 * (_OUTLIER_T_DF + 1.0) * np.log1p((lrr * lrr) / (_OUTLIER_T_DF * sig_out * sig_out)) + ll_baf_out
+
+    lp0 = priors.log_prior_0x(psi)
+    lp2 = priors.log_prior_2x(psi)
+    comp0 = lp0[None, :] + ll_emit
+    comp2 = lp2[None, :] + ll_emit
+    ll_s0 = np.logaddexp(_LOG_INLIER + _logsumexp(comp0, axis=1), _LOG_OUTLIER + ll_out)
+    ll_s2 = np.logaddexp(_LOG_INLIER + _logsumexp(comp2, axis=1), _LOG_OUTLIER + ll_out)
+    tot0 = float(np.sum(ll_s0))
+    tot2 = float(np.sum(ll_s2))
+    tot = float(np.logaddexp(_LOG_W0X + tot0, _LOG_W2X + tot2))
+    pick_2x = (_LOG_W2X + tot2) > (_LOG_W0X + tot0)
+    best_lp = lp2 if pick_2x else lp0
+    best_comp = comp2 if pick_2x else comp0
+    return tot, best_comp, best_lp
+
+
+def _best_sigma_seg(
+    lrr: np.ndarray, se: np.ndarray, baf_conv: np.ndarray, p_grid: np.ndarray,
+    priors: _StatePriorTable, rho: float, psi: float, sig_grid: np.ndarray,
+    ll_baf_out: np.ndarray,
+) -> float:
+    """Vectorized profile maximization of segment-level excess LRR SD sigma_seg."""
+    dg = max(rho * psi + 2.0 * (1.0 - rho), 1.0e-3)
+    ds = np.maximum(rho * priors.ct + 2.0 * (1.0 - rho), 1.0e-3)
+    mu = np.log2(ds / dg)
+    p_maj = np.clip((rho * priors.sa + (1.0 - rho)) / ds, float(p_grid[0]), float(p_grid[-1]))
+    ll_b = _interp_baf_rows(baf_conv, p_grid, p_maj)  # (S, K)
+    lp0 = priors.log_prior_0x(psi)
+    lp2 = priors.log_prior_2x(psi)
+    d2 = (lrr[:, None] - mu[None, :]) ** 2  # (S, K)
+    sig = np.sqrt(se[None, :] ** 2 + sig_grid[:, None] ** 2 + _SIGMA_LRR_FLOOR ** 2)  # (M, S)
+    log_sig = np.log(sig)
+    inv_df_s2 = 1.0 / (_LRR_T_DF * sig * sig)
+    sig_out = np.maximum(_OUTLIER_SIGMA_FLOOR, 3.0 * sig)
+    ll_out = _OUTLIER_T_C - np.log(sig_out) - 0.5 * (_OUTLIER_T_DF + 1.0) * np.log1p((lrr[None, :] ** 2) / (_OUTLIER_T_DF * sig_out * sig_out)) + ll_baf_out[None, :]
+
+    half_df1 = 0.5 * (_LRR_T_DF + 1.0)
+    n_s = lrr.size
+    tot0 = np.zeros(sig_grid.size, dtype=np.float64)
+    tot2 = np.zeros(sig_grid.size, dtype=np.float64)
+    for s0 in range(0, n_s, 128):
+        s1 = min(n_s, s0 + 128)
+        ll_l = _STUDENT_T_C - log_sig[:, s0:s1, None] - half_df1 * np.log1p(d2[None, s0:s1, :] * inv_df_s2[:, s0:s1, None])
+        emit = ll_l + ll_b[None, s0:s1, :]
+        in0 = _logsumexp(emit + lp0[None, None, :], axis=2)
+        in2 = _logsumexp(emit + lp2[None, None, :], axis=2)
+        lo_c = _LOG_OUTLIER + ll_out[:, s0:s1]
+        tot0 += np.sum(np.logaddexp(_LOG_INLIER + in0, lo_c), axis=1)
+        tot2 += np.sum(np.logaddexp(_LOG_INLIER + in2, lo_c), axis=1)
+    tot = np.logaddexp(_LOG_W0X + tot0, _LOG_W2X + tot2)
+    return float(sig_grid[int(np.argmax(tot))])
+
+
+def _eval_diploid_null(lrr: np.ndarray, se: np.ndarray, ll_baf0: np.ndarray, ll_baf_out: np.ndarray) -> float:
+    """Exact profile-maximized diploid null H0: single state (1, 1) with free sigma_seg >= 0."""
+    sig_grid = np.concatenate([[0.0], np.geomspace(0.002, 0.35, 36)])
+    sig = np.sqrt(se[:, None] ** 2 + sig_grid[None, :] ** 2 + _SIGMA_LRR_FLOOR ** 2)
+    ll_in = _STUDENT_T_C - np.log(sig) - 0.5 * (_LRR_T_DF + 1.0) * np.log1p((lrr[:, None] ** 2) / (_LRR_T_DF * sig * sig)) + ll_baf0[:, None]
+    sig_out = np.maximum(_OUTLIER_SIGMA_FLOOR, 3.0 * sig)
+    ll_out = _OUTLIER_T_C - np.log(sig_out) - 0.5 * (_OUTLIER_T_DF + 1.0) * np.log1p((lrr[:, None] ** 2) / (_OUTLIER_T_DF * sig_out * sig_out)) + ll_baf_out[:, None]
+    tot = np.sum(np.logaddexp(_LOG_INLIER + ll_in, _LOG_OUTLIER + ll_out), axis=0)
+    return float(np.max(tot))
+
+
+def _coarse_marginal_grid(
+    lrr: np.ndarray, se: np.ndarray, baf_convs: dict[float, np.ndarray], p_grid: np.ndarray,
+    priors: _StatePriorTable, rho_grid: np.ndarray, psi_grid: np.ndarray, ll_baf_out: np.ndarray,
+) -> np.ndarray:
+    """Chunked vectorized marginalized 2D (rho, psi) grid over 3 representative noise scales."""
+    n_r, n_p, n_s = rho_grid.size, psi_grid.size, lrr.size
+    best_sc = np.full((n_r, n_p), -1.0e300, dtype=np.float64)
+    p0, p1 = float(p_grid[0]), float(p_grid[-1])
+    ng = p_grid.size
+    scale_g = float(ng - 1) / max(p1 - p0, 1.0e-12)
+    ds = np.maximum(rho_grid[:, None] * priors.ct[None, :] + 2.0 * (1.0 - rho_grid[:, None]), 1.0e-3)
+    p_maj = np.clip((rho_grid[:, None] * priors.sa[None, :] + (1.0 - rho_grid[:, None])) / ds, p0, p1)
+    pos = (p_maj - p0) * scale_g
+    idx = np.minimum(pos.astype(np.int64), ng - 2)
+    frac = pos - idx
+    log2_ds = np.log2(ds)
+    lps = np.stack([priors.log_prior_0x(float(p)) for p in psi_grid], axis=0)
+    half_df1 = 0.5 * (_LRR_T_DF + 1.0)
+    for ss_c, sp_c in ((0.008, 0.0), (0.025, 0.014), (0.060, 0.022)):
+        bc = baf_convs[sp_c]
+        sig = np.sqrt(se * se + ss_c * ss_c + _SIGMA_LRR_FLOOR * _SIGMA_LRR_FLOOR)
+        inv_df_s2 = 1.0 / (_LRR_T_DF * sig * sig)
+        log_sig = np.log(sig)
+        sig_out = np.maximum(_OUTLIER_SIGMA_FLOOR, 3.0 * sig)
+        ll_out = _LOG_OUTLIER + _OUTLIER_T_C - np.log(sig_out) - 0.5 * (_OUTLIER_T_DF + 1.0) * np.log1p((lrr * lrr) / (_OUTLIER_T_DF * sig_out * sig_out)) + ll_baf_out
+        acc = np.zeros((n_r, n_p), dtype=np.float64)
+        for s0 in range(0, n_s, 128):
+            s1 = min(n_s, s0 + 128)
+            lv_c = lrr[s0:s1]
+            ls_c = log_sig[s0:s1]
+            is2_c = inv_df_s2[s0:s1]
+            lo_c = ll_out[s0:s1, None]
+            ll_b = bc[s0:s1, idx] * (1.0 - frac)[None, :, :] + bc[s0:s1, idx + 1] * frac[None, :, :]
+            for ip in range(n_p):
+                dg = np.maximum(rho_grid * float(psi_grid[ip]) + 2.0 * (1.0 - rho_grid), 1.0e-3)
+                mu = log2_ds - np.log2(dg)[:, None]
+                d = lv_c[:, None, None] - mu[None, :, :]
+                ll_l = _STUDENT_T_C - ls_c[:, None, None] - half_df1 * np.log1p((d * d) * is2_c[:, None, None])
+                ll_in = _logsumexp(lps[ip][None, None, :] + ll_l + ll_b, axis=2)
+                acc[:, ip] += np.sum(np.logaddexp(_LOG_INLIER + ll_in, lo_c), axis=0)
+        best_sc = np.maximum(best_sc, acc)
+    return best_sc
+
+
+def _extract_candidate_modes(scores: np.ndarray, rho_grid: np.ndarray, psi_grid: np.ndarray) -> list[tuple[float, float]]:
+    """Extract strict 2D local maxima first, then top separated points, plus WGD and gauge twins."""
+    n_r, n_p = scores.shape
+    peaks: list[tuple[float, int, int]] = []
+    for ir in range(n_r):
+        r_lo, r_hi = max(0, ir - 1), min(n_r, ir + 2)
+        for ip in range(n_p):
+            p_lo, p_hi = max(0, ip - 1), min(n_p, ip + 2)
+            v = float(scores[ir, ip])
+            if v >= float(np.max(scores[r_lo:r_hi, p_lo:p_hi])):
+                peaks.append((v, ir, ip))
+    peaks.sort(key=lambda x: (-x[0], x[1], x[2]))
+    modes: list[tuple[float, float]] = []
+    for _, ir, ip in peaks:
+        r, p = float(rho_grid[ir]), float(psi_grid[ip])
+        if all(abs(r - mr) > 0.04 or abs(p - mp) > 0.28 for mr, mp in modes):
+            modes.append((r, p))
+        if len(modes) >= 14:
+            break
+    if len(modes) < 14:
+        flat_ord = np.argsort(-scores.ravel(), kind="mergesort")
+        for fi in flat_ord[:500]:
+            ir, ip = divmod(int(fi), n_p)
+            r, p = float(rho_grid[ir]), float(psi_grid[ip])
+            if all(abs(r - mr) > 0.04 or abs(p - mp) > 0.28 for mr, mp in modes):
+                modes.append((r, p))
+            if len(modes) >= 14:
+                break
+    # Explicitly add exact doubled, halved, and additive-normal gauge twins of the top 6 modes
+    extra: list[tuple[float, float]] = []
+    for r, p in modes[:6]:
+        if p * 2.0 <= 4.8:
+            r2 = r / (2.0 - r)
+            if 0.015 <= r2 <= 0.99:
+                extra.append((r2, p * 2.0))
+        if p * 0.5 >= 1.25:
+            rh = 2.0 * r / (1.0 + r)
+            if 0.015 <= rh <= 0.99:
+                extra.append((rh, p * 0.5))
+        if p - 2.0 >= 1.25:
+            rg = r / (1.0 + r)
+            if 0.015 <= rg <= 0.99:
+                extra.append((rg, p - 2.0))
+        if p + 2.0 <= 4.8 and r < 0.5:
+            rg2 = r / (1.0 - r)
+            if 0.015 <= rg2 <= 0.99:
+                extra.append((rg2, p + 2.0))
+    modes.extend(extra)
+    return modes
 
 
 def _clonal_mult_set(na: int, nb: int) -> list[int]:
@@ -237,8 +543,9 @@ def _clonal_mult_set(na: int, nb: int) -> list[int]:
 def _fit_snv_clones_bic(
     snv_seg: np.ndarray, snv_dp: np.ndarray, snv_alt: np.ndarray,
     n_maj: np.ndarray, n_min: np.ndarray, rho: float, conc: float = 0.0,
+    max_iter: int = 2000,
 ) -> dict[str, Any]:
-    """Kiefer-Wolfowitz NPMLE clonal CCF + backward BIC merging."""
+    """Exact left-truncated mixture EM with Dirichlet(1)-marginalized multiplicities and VDM splitting."""
     V = snv_dp.size
     k_min_trunc = int(np.min(snv_alt)) if (V > 0 and int(np.min(snv_alt)) >= 2) else 0
     if V == 0 or rho <= 0.01:
@@ -250,167 +557,184 @@ def _fit_snv_clones_bic(
     na_v = n_maj[snv_seg]
     nb_v = n_min[snv_seg]
     ct_v = (na_v + nb_v).astype(np.float64)
-    denom_v = np.maximum(rho * ct_v + 2.0 * (1.0 - rho), 1e-3)
+    denom_v = np.maximum(rho * ct_v + 2.0 * (1.0 - rho), 1.0e-3)
     unit_f = rho / denom_v
     dp_f = snv_dp.astype(np.float64)
     alt_f = snv_alt.astype(np.float64)
-    # Build per-state multiplicity sets (MutationTimeR {1, nb, na})
+
     states_present = sorted(set(zip(na_v.tolist(), nb_v.tolist())))
+    n_st = len(states_present)
     st_to_id = {st: i for i, st in enumerate(states_present)}
     st_id_v = np.array([st_to_id[(int(a), int(b))] for a, b in zip(na_v.tolist(), nb_v.tolist())], dtype=np.int32)
     st_mults = [_clonal_mult_set(a, b) for a, b in states_present]
     max_m = max(max(ms) for ms in st_mults)
-    # Clonal component log-likelihoods for m=1..max_m
-    ll_clonal_m = np.full((V, max_m + 1), -1.0e12, dtype=np.float64)
-    for m in range(1, max_m + 1):
-        valid = np.array([m in st_mults[sid] for sid in st_id_v], dtype=bool)
-        if valid.any():
-            ll_clonal_m[valid, m] = _log_binom_vec(alt_f[valid], dp_f[valid], np.clip(unit_f[valid] * m, 1e-6, 0.999), k_min_trunc, conc)
 
-    # Step 1: Kiefer-Wolfowitz NPMLE over fine subclone grid phi in [0.06, 0.92]
-    phi_grid = np.linspace(0.08, 0.88, 28)
-    G = phi_grid.size
-    ll_sub_grid = np.empty((V, G), dtype=np.float64)
-    for g in range(G):
-        ll_sub_grid[:, g] = _log_binom_vec(alt_f, dp_f, np.clip(unit_f * phi_grid[g], 1e-6, 0.999), k_min_trunc, conc)
-    # Joint KW matrix: clonal (m in {1..max_m}) + G subclone spikes
-    L_all = np.concatenate([ll_clonal_m[:, 1:], ll_sub_grid], axis=1)
-    C_tot = L_all.shape[1]
-    lmax = L_all.max(axis=1, keepdims=True)
-    W_mat = np.exp(np.clip(L_all - lmax, -700.0, 0.0))
-    pi_kw = np.full(C_tot, 1.0 / C_tot, dtype=np.float64)
-    for _ in range(80):
-        denom = np.maximum(W_mat @ pi_kw, 1e-300)
-        pi_new = pi_kw * (W_mat.T @ (1.0 / denom)) / V
-        if np.max(np.abs(pi_new - pi_kw)) < 1e-6:
-            pi_kw = pi_new
-            break
-        pi_kw = pi_new
-    sub_w = pi_kw[max_m:]
-    # Extract distinct peak modes from subclone NPMLE
-    peaks: list[float] = []
-    i = 0
-    while i < G:
-        if sub_w[i] > 0.01:
-            j = i
-            while j < G and sub_w[j] > 0.005:
-                j += 1
-            ws = sub_w[i:j]
-            peaks.append(float(np.sum(ws * phi_grid[i:j]) / np.sum(ws)))
-            i = j
-        else:
-            i += 1
-    peaks.sort(reverse=True)
-    # Keep at most 4 subclone modes
-    peaks = peaks[:4]
+    valid_m_st = np.zeros((n_st, max_m), dtype=bool)
+    for sid, ms in enumerate(st_mults):
+        for m in ms:
+            valid_m_st[sid, m - 1] = True
+    llu_cm = np.full((V, max_m), -1.0e12, dtype=np.float64)
+    lpd_cm = np.full((V, max_m), -1.0e12, dtype=np.float64)
+    plt_cm = np.zeros((V, max_m), dtype=np.float64)
+    for m in range(1, max_m + 1):
+        valid = valid_m_st[st_id_v, m - 1]
+        if valid.any():
+            llu, lpd, plt, _ = _log_binom_and_trunc(
+                alt_f[valid], dp_f[valid], np.clip(unit_f[valid] * m, 1.0e-6, 0.999), k_min_trunc, conc,
+            )
+            llu_cm[valid, m - 1] = llu
+            lpd_cm[valid, m - 1] = lpd
+            plt_cm[valid, m - 1] = plt
+
+    phi_grid = np.linspace(0.08, 0.88, 25, dtype=np.float64)
+    llu_sg = np.empty((V, phi_grid.size), dtype=np.float64)
+    lpd_sg = np.empty((V, phi_grid.size), dtype=np.float64)
+    for gi, g in enumerate(phi_grid):
+        llu, lpd, _, _ = _log_binom_and_trunc(alt_f, dp_f, np.clip(unit_f * float(g), 1.0e-6, 0.999), k_min_trunc, conc)
+        llu_sg[:, gi] = llu
+        lpd_sg[:, gi] = lpd
 
     def fit_k(sub_inits: list[float]) -> dict[str, Any]:
         ccfs = [1.0] + list(sub_inits)
         K = len(ccfs)
         pi_k = np.full(K, 1.0 / K, dtype=np.float64)
-        # Per-state multiplicity weights gamma[sid][m]
-        gamma = np.zeros((len(states_present), max_m + 1), dtype=np.float64)
-        for sid, ms in enumerate(st_mults):
-            for m in ms:
-                gamma[sid, m] = 1.0 / len(ms)
+        gamma = np.where(valid_m_st, 1.0, 0.0)
+        gamma /= np.maximum(gamma.sum(axis=1, keepdims=True), 1.0)
         prev_ll = -1.0e300
+        best_ll = -1.0e300
+        best_snap: tuple[list[float], np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
         conv = False
-        ll_c = np.zeros(V, dtype=np.float64)
         em_it = 0
-        for em_it in range(1, 501):
-            # Clonal log-likelihood marginalized over state multiplicity weights
-            g_v = gamma[st_id_v, 1:]
-            log_gv = np.where(g_v > 1e-12, np.log(np.maximum(g_v, 1e-12)), -1.0e12)
-            lc_mat = ll_clonal_m[:, 1:] + log_gv
-            lcm = lc_mat.max(axis=1)
-            ll_c = lcm + np.log(np.maximum(np.sum(np.exp(np.clip(lc_mat - lcm[:, None], -700.0, 0.0)), axis=1), 1e-300))
+        zeros_v = np.zeros(V, dtype=np.float64)
+        for em_it in range(1, max_iter + 1):
+            g_v = gamma[st_id_v]
+            lg_v = np.where(g_v > 1.0e-12, np.log(np.maximum(g_v, 1.0e-12)), -1.0e12)
+            lc_mat = llu_cm + lg_v
+            lpd_cmat = lpd_cm + lg_v
+            ll_c = _logsumexp(lc_mat, axis=1)
+            lpd_c = _logsumexp(lpd_cmat, axis=1)
 
             ll_k = np.empty((V, K), dtype=np.float64)
-            ll_k[:, 0] = ll_c + math.log(max(pi_k[0], 1e-9))
+            lpd_k = np.empty((V, K), dtype=np.float64)
+            plt_k = np.zeros((V, K), dtype=np.float64)
+            ek_k = np.zeros((V, K), dtype=np.float64)
+            lp0 = math.log(max(pi_k[0], 1.0e-9))
+            ll_k[:, 0] = ll_c + lp0
+            lpd_k[:, 0] = lpd_c + lp0
             for k in range(1, K):
-                ll_k[:, k] = _log_binom_vec(alt_f, dp_f, np.clip(unit_f * ccfs[k], 1e-6, 0.999), k_min_trunc, conc) + math.log(max(pi_k[k], 1e-9))
-            mk = ll_k.max(axis=1)
-            ex = np.exp(np.clip(ll_k - mk[:, None], -700.0, 0.0))
-            ex_s = np.maximum(ex.sum(axis=1), 1e-300)
-            ll_tot = float(np.sum(mk + np.log(ex_s)))
-            resp = ex / ex_s[:, None]
+                llu_s, lpd_s, plt_s, ek_s = _log_binom_and_trunc(
+                    alt_f, dp_f, np.clip(unit_f * ccfs[k], 1.0e-6, 0.999), k_min_trunc, conc,
+                )
+                lpk = math.log(max(pi_k[k], 1.0e-9))
+                ll_k[:, k] = llu_s + lpk
+                lpd_k[:, k] = lpd_s + lpk
+                plt_k[:, k] = plt_s
+                ek_k[:, k] = ek_s
 
-            pi_k = np.clip(resp.mean(axis=0), 1e-6, 1.0)
-            pi_k /= pi_k.sum()
-            # Update clonal multiplicity weights per state
-            rc_m = resp[:, 0:1] * np.exp(np.clip(lc_mat - ll_c[:, None], -700.0, 0.0))
-            for sid, ms in enumerate(st_mults):
-                if len(ms) <= 1:
-                    continue
-                mask = (st_id_v == sid)
-                cnts = np.array([rc_m[mask, m - 1].sum() + 0.2 for m in ms], dtype=np.float64)
-                cnts /= cnts.sum()
-                for m, val in zip(ms, cnts):
-                    gamma[sid, m] = float(val)
-            # Update subclone CCFs
-            for k in range(1, K):
-                rk = resp[:, k]
-                num = float(np.sum(rk * alt_f))
-                den = float(np.sum(rk * dp_f * unit_f))
-                if den > 1e-6:
-                    ccfs[k] = float(np.clip(num / den, 0.04, 0.95))
-            if abs(ll_tot - prev_ll) < 1e-4:
+            log_num = _logsumexp(ll_k, axis=1)
+            log_den = _logsumexp(lpd_k, axis=1) if k_min_trunc >= 2 else zeros_v
+            ll_tot = float(np.sum(log_num - log_den))
+            resp = np.exp(np.clip(ll_k - log_num[:, None], -700.0, 0.0))
+            if ll_tot >= best_ll:
+                best_ll = ll_tot
+                best_snap = (list(ccfs), pi_k.copy(), resp.copy(), lc_mat.copy(), ll_c.copy(), log_num.copy(), log_den.copy())
+            if abs(ll_tot - prev_ll) < 1.0e-4:
                 conv = True
                 break
             prev_ll = ll_tot
-        # Count effective multiplicity parameters (sum over states of (|ms| - 1))
-        n_mp = sum(max(0, len(ms) - 1) for ms in st_mults)
-        n_params = 2 * (K - 1) + n_mp
-        # Canonical BIC on the exact marginal clonal mixture log-likelihood
-        bic = -2.0 * prev_ll + n_params * math.log(max(V, 2))
-        # Map per-SNV CCF & multiplicity
+
+            pi_old = pi_k.copy()
+            if k_min_trunc >= 2:
+                inv_pdet = np.exp(np.clip(-log_den, 0.0, 12.0))
+                r_miss_cm = pi_old[0] * g_v * plt_cm * inv_pdet[:, None]
+                r_tot = resp.copy()
+                r_tot[:, 0] += r_miss_cm.sum(axis=1)
+                for k in range(1, K):
+                    r_tot[:, k] += pi_old[k] * plt_k[:, k] * inv_pdet
+            else:
+                inv_pdet = zeros_v
+                r_miss_cm = None
+                r_tot = resp
+            pi_new = np.clip(r_tot.sum(axis=0), 1.0e-6, None)
+            pi_k = pi_new / pi_new.sum()
+
+            rc_m = resp[:, 0:1] * np.exp(np.clip(lc_mat - ll_c[:, None], -700.0, 0.0))
+            if r_miss_cm is not None:
+                rc_m = rc_m + r_miss_cm
+            st_rc = np.zeros((n_st, max_m), dtype=np.float64)
+            np.add.at(st_rc, st_id_v, rc_m)
+            st_rc_p = np.where(valid_m_st, st_rc + 0.5, 0.0)
+            gamma = st_rc_p / np.maximum(st_rc_p.sum(axis=1, keepdims=True), 1.0e-12)
+
+            for k in range(1, K):
+                rk = resp[:, k]
+                num = float(np.sum(rk * alt_f + (pi_old[k] * ek_k[:, k] * inv_pdet if k_min_trunc >= 2 else 0.0)))
+                den = float(np.sum(r_tot[:, k] * dp_f * unit_f))
+                if den > 1.0e-6:
+                    ccfs[k] = float(np.clip(num / den, 0.04, 0.95))
+
+        assert best_snap is not None
+        ccfs, pi_k, resp, lc_mat, ll_c, log_num, log_den = best_snap
+        rc_obs = resp[:, 0:1] * np.exp(np.clip(lc_mat - ll_c[:, None], -700.0, 0.0))
+        st_obs = np.zeros((n_st, max_m), dtype=np.float64)
+        np.add.at(st_obs, st_id_v, rc_obs)
+        # Exact Dirichlet(1)-marginalized Occam penalty per populated state
+        occam_mult = 0.0
+        n_mp = 0
+        for sid, ms in enumerate(st_mults):
+            if len(ms) <= 1:
+                continue
+            n_s = float(st_obs[sid].sum())
+            if n_s < 1.0:
+                continue
+            n_mp += len(ms) - 1
+            rs = np.array([st_obs[sid, m - 1] for m in ms], dtype=np.float64)
+            gs = np.maximum(rs / n_s, 1.0e-12)
+            log_dm = float(gammaln(float(len(ms))) - gammaln(n_s + float(len(ms))) + np.sum(gammaln(rs + 1.0)))
+            log_mle = float(np.sum(rs * np.log(gs)))
+            occam_mult += max(0.0, log_mle - log_dm)
+        bic = -2.0 * best_ll + 2 * (K - 1) * math.log(max(V, 2)) + 2.0 * occam_mult
         best_k = np.argmax(resp, axis=1)
         snv_ccf = np.array([ccfs[int(k)] for k in best_k], dtype=np.float64)
-        snv_mult = np.ones(V, dtype=np.int32)
-        for v in range(V):
-            if best_k[v] == 0:
-                snv_mult[v] = int(np.argmax(lc_mat[v]) + 1)
+        snv_mult = np.where(best_k == 0, np.argmax(lc_mat, axis=1) + 1, 1).astype(np.int32)
         return {
             "n_clones": K, "clone_ccfs": [float(c) for c in ccfs],
             "clone_weights": [float(w) for w in pi_k],
             "snv_ccf": snv_ccf, "snv_mult": snv_mult,
-            "bic": float(bic), "ll": float(prev_ll), "n_mult_params": int(n_mp),
+            "bic": float(bic), "ll": float(best_ll), "n_mult_params": int(n_mp),
             "converged": conv, "n_iter": int(em_it),
+            "_log_num": log_num, "_log_den": log_den,
         }
 
-    # Evaluate K=1 and backward-merge from NPMLE peaks
-    cur_peaks = list(peaks)
+    # Exact vertex-direction-method (VDM) forward addition + symmetric subclone split up to K = 5
     best = fit_k([])
-    if cur_peaks:
-        cand = fit_k(cur_peaks)
-        if cand["bic"] < best["bic"]:
-            best = cand
-        while len(cur_peaks) > 1:
-            # Merge closest pair (including merging near-1.0 subclone into clonal)
-            full = [1.0] + cur_peaks
-            best_pair = (0, 1)
-            best_dist = 1e9
-            for a in range(len(full)):
-                for b in range(a + 1, len(full)):
-                    if abs(full[a] - full[b]) < best_dist:
-                        best_dist = abs(full[a] - full[b])
-                        best_pair = (a, b)
-            a, b = best_pair
-            if a == 0:
-                cur_peaks.pop(b - 1)
-            else:
-                merged = 0.5 * (cur_peaks[a - 1] + cur_peaks[b - 1])
-                cur_peaks[a - 1] = merged
-                cur_peaks.pop(b - 1)
-            cand = fit_k(cur_peaks)
-            if cand["bic"] < best["bic"]:
-                best = cand
-    # Sort clones by descending CCF
-    order = np.argsort(-np.asarray(best["clone_ccfs"]))
-    best["clone_ccfs"] = [round(best["clone_ccfs"][i], 4) for i in order]
-    best["clone_weights"] = [round(best["clone_weights"][i], 4) for i in order]
-    return best
+    cur = best
+    while cur["n_clones"] < 5:
+        term1 = np.exp(np.clip(llu_sg - cur["_log_num"][:, None], -50.0, 50.0))
+        term2 = np.exp(np.clip(lpd_sg - cur["_log_den"][:, None], -50.0, 50.0)) if k_min_trunc >= 2 else 1.0
+        d_phi = np.mean(term1 - term2, axis=0)
+        bi = int(np.argmax(d_phi))
+        if float(d_phi[bi]) <= 0.015:
+            break
+        cands = [cur["clone_ccfs"][1:] + [float(phi_grid[bi])]]
+        if cur["n_clones"] >= 2:
+            si = int(np.argmax(cur["clone_weights"][1:]))
+            sc = cur["clone_ccfs"][1 + si]
+            other = [c for j, c in enumerate(cur["clone_ccfs"][1:]) if j != si]
+            cands.append(other + [max(0.08, sc - 0.15), min(0.88, sc + 0.15)])
+        best_next = min((fit_k(init) for init in cands), key=lambda x: x["bic"])
+        if best_next["bic"] < cur["bic"]:
+            cur = best_next
+            best = best_next
+        else:
+            break
 
+    order = np.argsort(-np.asarray(best["clone_ccfs"]), kind="mergesort")
+    best["clone_ccfs"] = [round(best["clone_ccfs"][int(i)], 4) for i in order]
+    best["clone_weights"] = [round(best["clone_weights"][int(i)], 4) for i in order]
+    best.pop("_log_num", None)
+    best.pop("_log_den", None)
+    return best
 
 
 def _pelt_joint(
@@ -493,11 +817,7 @@ def segment_bins_joint(
     pen_mult: float = 4.0,
     gap_bp: int = 1_000_000,
 ) -> list[tuple[str, int, int, np.ndarray]]:
-    """Adaptive joint LRR + folded-BAF PELT breakpoint segmentation on ordered bins.
-
-    Returns a list of ``(chrom, start_bp, end_bp, bin_indices)`` tuples covering every
-    contiguous run of valid bins, respecting chromosome boundaries and assembly gaps.
-    """
+    """Adaptive joint LRR + folded-BAF PELT breakpoint segmentation on ordered bins."""
     n_bins = len(chrom)
     if n_bins == 0:
         return []
@@ -559,14 +879,14 @@ def segment_bins_joint(
             baf_d1.append((bv[1:][bok] - bv[:-1][bok]) / scale)
         i = j
 
-    # Step-change-invariant Rice diff-MAD noise scale with AR(1) Bartlett variance inflation
+    # Step-change-invariant diff-MAD noise scale with AR(1) Bartlett variance inflation
     if lrr_d1:
         d1 = np.concatenate(lrr_d1)
         s1_l = 1.4826 * float(np.median(np.abs(d1))) / math.sqrt(2.0)
         r1_l = 0.0
         if lrr_d2:
             d2 = np.concatenate(lrr_d2)
-            if d2.size >= 10 and s1_l > 1e-6:
+            if d2.size >= 10 and s1_l > 1.0e-6:
                 s2_l = 1.4826 * float(np.median(np.abs(d2))) / math.sqrt(2.0)
                 r1_l = float(np.clip((s2_l * s2_l) / (s1_l * s1_l) - 1.0, 0.0, 0.70))
         sig_l = max(s1_l * math.sqrt(1.0 + r1_l) / max(1.0 - r1_l, 0.30), 0.02)
@@ -594,7 +914,33 @@ def segment_bins_joint(
     return out_segs
 
 
-def infer_cnv_ploidy(
+def _diploid_result(
+    n_segs: int, n_snv_out: int, sw_err: float, warnings: list[str],
+    n_iter: int = 0, dll_null: float | None = None, bic_thresh: float | None = None,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "purity": 0.0, "dna_fraction": 0.0, "ploidy": 2.0, "is_wgd": False, "wgd_posterior": 0.0,
+        "n_major": np.ones(n_segs, dtype=np.int32) if n_segs > 0 else np.zeros(0, dtype=np.int32),
+        "n_minor": np.ones(n_segs, dtype=np.int32) if n_segs > 0 else np.zeros(0, dtype=np.int32),
+        "total_cn": np.full(n_segs, 2, dtype=np.int32) if n_segs > 0 else np.zeros(0, dtype=np.int32),
+        "seg_ccf": np.zeros(n_segs, dtype=np.float64),
+        "n_clones": 1, "clone_ccfs": [0.0], "clone_weights": [1.0],
+        "snv_ccf": np.zeros(n_snv_out, dtype=np.float64),
+        "snv_mult": np.ones(n_snv_out, dtype=np.int32),
+        "switch_error_rate": round(float(sw_err), 6),
+        "diagnostics": {
+            "converged": True, "n_iter": int(n_iter), "max_iter": 2000,
+            "cap_hit": False, "nan_count": 0, "inf_count": 0, "warnings": warnings,
+        },
+    }
+    if dll_null is not None:
+        out["dll_null"] = round(float(dll_null), 2)
+    if bic_thresh is not None:
+        out["bic_thresh"] = round(float(bic_thresh), 2)
+    return out
+
+
+def _infer_cnv_ploidy_impl(
     seg_lrr: np.ndarray,
     seg_weights: np.ndarray,
     snp_seg: np.ndarray,
@@ -606,8 +952,10 @@ def infer_cnv_ploidy(
     snv_seg: np.ndarray | None = None,
     snv_dp_t: np.ndarray | None = None,
     snv_alt_t: np.ndarray | None = None,
+    seg_lrr_se: np.ndarray | None = None,
     threads: int = 1,
 ) -> dict[str, Any]:
+    """Internal hierarchical marginalized joint CNV/ploidy/WGD/CCF solver."""
     lrr = np.asarray(seg_lrr, dtype=np.float64)
     w_raw = np.asarray(seg_weights, dtype=np.float64)
     if not (np.all(np.isfinite(lrr)) and np.all(np.isfinite(w_raw))):
@@ -620,34 +968,34 @@ def infer_cnv_ploidy(
         if _arr is not None and not np.all(np.isfinite(np.asarray(_arr, dtype=np.float64))):
             raise ValueError(f"Non-finite value (NaN/Inf) in {_nm}")
     n_segs = lrr.size
+    n_snv_in = 0 if snv_seg is None else int(np.asarray(snv_seg).size)
     warnings: list[str] = []
     if n_segs == 0:
-        n_snv_in = 0 if snv_seg is None else int(np.asarray(snv_seg).size)
-        return {
-            "purity": 0.0, "dna_fraction": 0.0, "ploidy": 2.0, "is_wgd": False, "wgd_posterior": 0.0,
-            "n_major": np.zeros(0, dtype=np.int32), "n_minor": np.zeros(0, dtype=np.int32),
-            "total_cn": np.zeros(0, dtype=np.int32), "seg_ccf": np.zeros(0, dtype=np.float64),
-            "n_clones": 1, "clone_ccfs": [0.0], "clone_weights": [1.0],
-            "snv_ccf": np.zeros(n_snv_in, dtype=np.float64), "snv_mult": np.ones(n_snv_in, dtype=np.int32),
-            "switch_error_rate": 0.0,
-            "diagnostics": {"converged": True, "n_iter": 0, "max_iter": 500, "cap_hit": False, "nan_count": 0, "inf_count": 0, "warnings": ["empty_segments"]},
-        }
+        return _diploid_result(0, n_snv_in, 0.0, ["empty_segments"])
+
+    if seg_lrr_se is not None:
+        se_all = np.asarray(seg_lrr_se, dtype=np.float64)
+        if se_all.shape != (n_segs,) or not np.all(np.isfinite(se_all)):
+            raise ValueError("seg_lrr_se must be finite and match seg_lrr length")
+        se_all = np.maximum(se_all, 0.0)
+    else:
+        se_all = np.zeros(n_segs, dtype=np.float64)
 
     if np.any(w_raw < 0.0):
         raise ValueError("Negative value in seg_weights")
     if not (w_raw > 0.0).any():
         raise ValueError("seg_weights must contain at least one positive weight")
-    w_pos = w_raw
-    w_med = float(np.median(w_pos[w_pos > 0]))
-    seg_w = np.where(w_pos > 0, np.clip(w_pos / w_med, 0.05, 20.0) * 10.0, 0.0)  # ~10 effective bins per typical segment
+    ok_seg = w_raw > 0.0
+    n_valid = int(np.sum(ok_seg))
+    if n_valid < 2:
+        return _diploid_result(n_segs, n_snv_in, 0.0, warnings)
     sseg = np.asarray(snp_seg, dtype=np.int64)
     sdp = np.asarray(snp_dp_t, dtype=np.int32)
     salt = np.asarray(snp_alt_t, dtype=np.int32)
-    is_phased = (snp_ps is not None and snp_phase is not None and sseg.size > 0)
+    is_phased = snp_ps is not None and snp_phase is not None and sseg.size > 0
     sps = np.asarray(snp_ps, dtype=np.int64) if is_phased else None
     sph = np.asarray(snp_phase, dtype=np.int8) if is_phased else None
 
-    # Group SNPs into contiguous CSR buckets by segment (preserving order within segment)
     valid_snp = (sseg >= 0) & (sseg < n_segs) & (sdp > 0)
     sseg, sdp, salt = sseg[valid_snp], sdp[valid_snp], salt[valid_snp]
     if is_phased and sps is not None and sph is not None:
@@ -661,102 +1009,57 @@ def infer_cnv_ploidy(
     seg_offsets = np.zeros(n_segs + 1, dtype=np.int64)
     np.cumsum(counts, out=seg_offsets[1:])
 
-    conc = _estimate_baf_conc(salt, sdp, seg_offsets, threads=int(threads))
+    nt = max(1, int(threads))
+    conc, conc_null = _estimate_baf_conc_pair(salt, sdp, seg_offsets, threads=nt)
     sw_err = _estimate_switch_error(salt, sdp, sps, sph, seg_offsets, conc) if (is_phased and sps is not None and sph is not None) else 0.02
 
-    p_grid = np.linspace(0.5, 0.995, 100, dtype=np.float64)
+    p_grid = _BAF_P_GRID
     if _core is not None:
-        baf_table = _core.precompute_baf_table(salt, sdp, sps, sph, seg_offsets, p_grid, sw_err, conc, int(threads))
+        baf_table = _core.precompute_baf_table(salt, sdp, sps, sph, seg_offsets, p_grid, sw_err, conc, nt)
     else:
         baf_table = np.zeros((n_segs, p_grid.size), dtype=np.float64)
         for s in range(n_segs):
             lo, hi = int(seg_offsets[s]), int(seg_offsets[s + 1])
+            ps_s = sps[lo:hi] if (is_phased and sps is not None) else np.zeros(hi - lo, dtype=np.int64)
+            ph_s = sph[lo:hi] if (is_phased and sph is not None) else np.zeros(hi - lo, dtype=np.int8)
             for g, pm in enumerate(p_grid):
-                baf_table[s, g] = _twin.phased_baf_loglik(
-                    salt[lo:hi], sdp[lo:hi],
-                    sps[lo:hi] if (is_phased and sps is not None) else np.zeros(hi - lo, dtype=np.int64),
-                    sph[lo:hi] if (is_phased and sph is not None) else np.zeros(hi - lo, dtype=np.int8),
-                    float(pm), sw_err, conc,
-                )
+                baf_table[s, g] = _twin.phased_baf_loglik(salt[lo:hi], sdp[lo:hi], ps_s, ph_s, float(pm), sw_err, conc)
 
-    sa, sb = _allowed_states(8)
-    # Two-pass empirical sigma_lrr: start at 0.05, re-estimate from best fit's robust residual MAD
-    sigma_lrr = 0.05
-    rho_grid = np.concatenate([np.linspace(0.03, 0.20, 18), np.linspace(0.22, 0.98, 39)])
-    psi_grid = np.linspace(1.4, 4.8, 69)
+    lv = lrr[ok_seg]
+    wv = w_raw[ok_seg]
+    w_sum = max(float(np.sum(wv)), 1.0e-6)
+    sev = se_all[ok_seg]
+    btv = baf_table[ok_seg]
+    ll_bo_raw = _logsumexp(btv, axis=1) - math.log(float(p_grid.size))
 
-    if _core is not None:
-        scores = _core.eval_ploidy_grid(lrr, seg_w, baf_table, p_grid, sa, sb, rho_grid, psi_grid, sigma_lrr, 4.0, int(threads))
-    else:
-        scores = np.empty((rho_grid.size, psi_grid.size), dtype=np.float64)
-        for ir, r in enumerate(rho_grid):
-            for ip, p in enumerate(psi_grid):
-                sc_v, nm_v, nn_v = _assign_states(lrr, seg_w, baf_table, p_grid, sa, sb, float(r), float(p), sigma_lrr)
-                sw_tot = max(float(np.sum(seg_w)), 1e-6)
-                p_emp = float(np.sum(seg_w * (nm_v + nn_v)) / sw_tot)
-                scores[ir, ip] = sc_v - 0.5 * min(sw_tot, 200.0) * (((p_emp - float(p)) / 0.12) ** 2)
+    # Exact GLRT diploid null H0 profiled over sigma_seg >= 0 (and conc_null when unphased)
+    null_ll = _eval_diploid_null(lv, sev, btv[:, 0], ll_bo_raw)
+    if _core is not None and (not is_phased) and abs(conc_null - conc) > 1.0:
+        pg_o = np.linspace(0.5, 0.998, 20, dtype=np.float64)
+        tbl_o = _core.precompute_baf_table(salt, sdp, None, None, seg_offsets, pg_o, sw_err, conc_null, nt)[ok_seg]
+        ll_bo0 = _logsumexp(tbl_o, axis=1) - math.log(float(pg_o.size))
+        null_ll = max(null_ll, _eval_diploid_null(lv, sev, tbl_o[:, 0], ll_bo0))
 
-    # Estimate empirical sigma_lrr from the best coarse fit's robust residual MAD (guards against real-WGS jitter)
-    bi0 = int(np.argmax(scores))
-    ir0, ip0 = divmod(bi0, psi_grid.size)
-    r_init, p_init = float(rho_grid[ir0]), float(psi_grid[ip0])
-    _, nm0, nn0 = _assign_states(lrr, seg_w, baf_table, p_grid, sa, sb, r_init, p_init, sigma_lrr)
-    dg0 = max(r_init * p_init + 2.0 * (1.0 - r_init), 1e-3)
-    mu0 = np.log2(np.maximum(r_init * (nm0 + nn0) + 2.0 * (1.0 - r_init), 1e-3) / dg0)
-    res0_all = lrr - mu0
-    res0 = res0_all[w_raw > 0] if (w_raw > 0).any() else res0_all
-    mad0 = 1.4826 * float(np.median(np.abs(res0 - np.median(res0))))
-    sigma_lrr = float(np.clip(max(mad0, 0.035), 0.035, 0.22))
-    if sigma_lrr > 0.065:
-        if _core is not None:
-            scores = _core.eval_ploidy_grid(lrr, seg_w, baf_table, p_grid, sa, sb, rho_grid, psi_grid, sigma_lrr, 4.0, int(threads))
-        else:
-            sw_tot = max(float(np.sum(seg_w)), 1e-6)
-            for ir, r in enumerate(rho_grid):
-                for ip, p in enumerate(psi_grid):
-                    sc_v, nm_v, nn_v = _assign_states(lrr, seg_w, baf_table, p_grid, sa, sb, float(r), float(p), sigma_lrr)
-                    p_emp = float(np.sum(seg_w * (nm_v + nn_v)) / sw_tot)
-                    scores[ir, ip] = sc_v - 0.5 * min(sw_tot, 200.0) * (((p_emp - float(p)) / 0.12) ** 2)
+    baf_convs = {sp: _convolve_baf_table(btv, p_grid, sp) for sp in _SIGMA_P_GRID}
+    sa, sb = _allowed_states(_MAX_TOTAL_CN)
+    priors = _StatePriorTable(sa, sb)
 
-    # Collect local maxima + overall best + exact doubled/halved WGD twins
-    flat_ord = np.argsort(-scores.ravel())
-    modes: list[tuple[float, float]] = []
-    for fi in flat_ord[:400]:
-        ir, ip = divmod(int(fi), psi_grid.size)
-        r, p = float(rho_grid[ir]), float(psi_grid[ip])
-        if all(abs(r - mr) > 0.06 or abs(p - mp) > 0.35 for mr, mp in modes):
-            modes.append((r, p))
-        if len(modes) >= 12:
-            break
-    # Explicitly add exact doubled and halved WGD twins of the top 4 modes
-    extra: list[tuple[float, float]] = []
-    for r, p in modes[:6]:
-        if p * 2.0 <= 4.8:
-            r2 = r / (2.0 - r)
-            if 0.03 <= r2 <= 0.99:
-                extra.append((r2, p * 2.0))
-        if p * 0.5 >= 1.2:
-            rh = 2.0 * r / (1.0 + r)
-            if 0.03 <= rh <= 0.99:
-                extra.append((rh, p * 0.5))
-        # Exact additive-normal gauge-reduced representative: (rho, n_A, n_B) -> (rho/(1+rho), n_A-1, n_B-1)
-        if p - 2.0 >= 1.2:
-            rg = r / (1.0 + r)
-            if 0.03 <= rg <= 0.99:
-                extra.append((rg, p - 2.0))
-    modes.extend(extra)
+    rho_grid = np.concatenate([np.linspace(0.02, 0.20, 19), np.linspace(0.22, 0.98, 39)])
+    psi_grid = np.linspace(1.35, 4.80, 36)
+    scores = _coarse_marginal_grid(lv, sev, baf_convs, p_grid, priors, rho_grid, psi_grid, ll_bo_raw)
+    modes = _extract_candidate_modes(scores, rho_grid, psi_grid)
 
-    has_snv_in = (snv_seg is not None and snv_dp_t is not None and snv_alt_t is not None and len(snv_seg) > 0)
+    has_snv_in = snv_seg is not None and snv_dp_t is not None and snv_alt_t is not None and len(snv_seg) > 0
     if has_snv_in:
         vseg_all = np.asarray(snv_seg, dtype=np.int64)
         vdp_all = np.asarray(snv_dp_t, dtype=np.int32)
         valt_all = np.asarray(snv_alt_t, dtype=np.int32)
         vok = (vseg_all >= 0) & (vseg_all < n_segs) & (vdp_all > 0)
-        vok &= (w_raw[np.clip(vseg_all, 0, n_segs - 1)] > 0.0)
+        vok &= w_raw[np.clip(vseg_all, 0, n_segs - 1)] > 0.0
         if int(vok.sum()) >= 30:
             km_q = int(np.percentile(valt_all[vok], 1.0))
             if km_q >= 2:
-                vok &= (valt_all >= km_q)
+                vok &= valt_all >= km_q
         vseg_fit = vseg_all[vok]
         vdp_fit = vdp_all[vok]
         valt_fit = valt_all[vok]
@@ -770,95 +1073,113 @@ def infer_cnv_ploidy(
         n_snv_out = 0
         has_snv = False
 
-    # Unit-mean segment weights (1.0 per typical segment) and exact Student-t profile log-likelihood (incl. -log(sigma))
-    # for the diploid null LRT so cross-protocol LRR noise cannot be inflated by the coarse grid weight factor.
-    seg_w_unit = np.where(w_raw > 0, np.clip(w_raw / w_med, 0.05, 5.0), 0.0)
-    lrr_v = lrr[w_raw > 0] if (w_raw > 0).any() else lrr
-    sigma_null = float(np.clip(max(1.4826 * float(np.median(np.abs(lrr_v - np.median(lrr_v)))), 0.035), 0.035, 0.35))
-    null_ll_lrr = float(-np.sum(seg_w_unit * (math.log(sigma_null) + 0.5 * 5.0 * np.log1p((lrr * lrr) / (4.0 * sigma_null ** 2)))))
-    null_ll_baf = float(np.sum(baf_table[:, 0]))
-    null_ll = null_ll_lrr + null_ll_baf
-
-    # Refine each candidate mode and score jointly with SNV multiplicity BIC
-    refined: list[dict[str, Any]] = []
+    sig_fine = np.concatenate([[0.0], np.geomspace(0.002, 0.30, 18)])
+    cn_modes: list[dict[str, Any]] = []
     for r0, p0 in modes:
         r, p = r0, p0
-        for _ in range(12):
-            # Continuous bounded 1D Brent refinement of purity rho
-            r_prev = r
-            lo_r, hi_r = max(0.015, r - 0.04), min(0.995, r + 0.04)
+        best_sp_init = max(
+            (0.0, 0.014, 0.035),
+            key=lambda sp_c: _eval_marginal_cn(lv, sev, baf_convs[sp_c], p_grid, priors, r, p, 0.02, ll_bo_raw)[0],
+        )
+        sp = best_sp_init
+        ss = _best_sigma_seg(lv, sev, baf_convs[sp], p_grid, priors, r, p, sig_fine, ll_bo_raw)
+        for _ in range(8):
+            sp = max(
+                _SIGMA_P_GRID,
+                key=lambda sp_c: _eval_marginal_cn(lv, sev, baf_convs[sp_c], p_grid, priors, r, p, ss, ll_bo_raw)[0],
+            )
+            bc = baf_convs[sp]
+            ss = _best_sigma_seg(lv, sev, bc, p_grid, priors, r, p, sig_fine, ll_bo_raw)
+            r_prev, p_prev = r, p
+            lo_r, hi_r = max(0.01, r - 0.05), min(0.995, r + 0.05)
             opt = minimize_scalar(
-                lambda rc: -_assign_states(lrr, seg_w, baf_table, p_grid, sa, sb, float(rc), p, sigma_lrr)[0],
-                bounds=(lo_r, hi_r), method="bounded", options={"xatol": 1e-4, "maxiter": 25},
+                lambda rc: -_eval_marginal_cn(lv, sev, bc, p_grid, priors, float(rc), p, ss, ll_bo_raw)[0],
+                bounds=(lo_r, hi_r), method="bounded", options={"xatol": 2.0e-4, "maxiter": 20},
             )
             r = float(opt.x)
-            _, nm, nn = _assign_states(lrr, seg_w, baf_table, p_grid, sa, sb, r, p, sigma_lrr)
-            p_new = float(np.sum(w_pos * (nm + nn)) / max(np.sum(w_pos), 1e-6))
-            if abs(p_new - p) < 1e-4 and abs(r - r_prev) < 1e-3:
+            _, comp, _ = _eval_marginal_cn(lv, sev, bc, p_grid, priors, r, p, ss, ll_bo_raw)
+            post = np.exp(np.clip(comp - _logsumexp(comp, axis=1, keepdims=True), -700.0, 0.0))
+            p_new = float(np.clip(np.sum(wv * (post @ priors.ct)) / w_sum, 1.0, 6.0))
+            if abs(p_new - p_prev) < 1.0e-4 and abs(r - r_prev) < 1.0e-3:
                 p = p_new
                 break
             p = 0.5 * p + 0.5 * p_new
-        _, nm, nn = _assign_states(lrr, seg_w, baf_table, p_grid, sa, sb, r, p, sigma_lrr)
-        psi_hat = float(np.sum(w_pos * (nm + nn)) / max(np.sum(w_pos), 1e-6))
-        # Gauge-reduced twin is already included in candidate modes; select strictly by continuous joint objective.
-        frac_wgd = float(np.sum(w_pos[nm >= 2]) / max(np.sum(w_pos), 1e-6))
-        is_wgd = frac_wgd >= 0.50
-        # Deduplicate nearly identical refined modes
-        if any(abs(r - x["rho"]) < 0.015 and abs(psi_hat - x["psi"]) < 0.05 and is_wgd == x["is_wgd"] for x in refined):
+
+        bc = baf_convs[sp]
+        ll_cn, comp, best_lp = _eval_marginal_cn(lv, sev, bc, p_grid, priors, r, p, ss, ll_bo_raw)
+        bk = np.argmax(comp, axis=1)
+        nm_v, nn_v = sa[bk].astype(np.int32), sb[bk].astype(np.int32)
+        psi_hat = float(np.sum(wv * (nm_v + nn_v)) / w_sum)
+        is_wgd = float(np.sum(wv[nm_v >= 2]) / w_sum) >= 0.50
+        if any(abs(r - x["rho"]) < 0.015 and abs(psi_hat - x["psi"]) < 0.05 and is_wgd == x["is_wgd"] for x in cn_modes):
             continue
-        snv_fit = _fit_snv_clones_bic(vseg_fit, vdp_fit, valt_fit, nm, nn, r, conc=conc) if has_snv else None
-        # Compute unit-weight Student-t LRR and exact BAF log-likelihoods so LRR, BAF, and SNV BIC share one uninflated scale
-        dg = max(r * psi_hat + 2.0 * (1.0 - r), 1e-3)
-        ct_s = (nm + nn).astype(np.float64)
-        ds = np.maximum(r * ct_s + 2.0 * (1.0 - r), 1e-3)
-        mu_s = np.log2(ds / dg)
-        pm_s = np.clip((r * nm + (1.0 - r)) / ds, 0.5, 0.9999)
-        res_s = lrr - mu_s
-        res_sv = res_s[w_raw > 0] if (w_raw > 0).any() else res_s
-        sigma_alt = float(np.clip(max(1.4826 * float(np.median(np.abs(res_sv - np.median(res_sv)))), 0.035), 0.035, 0.35))
-        ll_b_tot = float(sum(np.interp(pm_s[s], p_grid, baf_table[s]) for s in range(n_segs)))
-        ll_cn_raw = float(-np.sum(seg_w_unit * (math.log(sigma_alt) + 0.5 * 5.0 * np.log1p((res_s * res_s) / (4.0 * sigma_alt ** 2))))) + ll_b_tot
-        ll_l_unit = float(-np.sum(seg_w_unit * 0.5 * 5.0 * np.log1p((res_s * res_s) / (4.0 * sigma_lrr ** 2))))
-        prior_s = float(np.sum(np.where(w_raw > 0, -0.05 * (ct_s - psi_hat) ** 2 - 0.5 * ((nm == 0) & (nn == 0)), 0.0)))
-        # Joint objective: unit-weight CN log-lik + (-0.5 * SNV BIC) + mild diploid-parsimony prior (-3.0 for WGD)
-        joint = ll_l_unit + ll_b_tot + prior_s + (-0.5 * snv_fit["bic"] if snv_fit is not None else 0.0) - (3.0 if is_wgd else 0.0) - 0.8 * abs(psi_hat - 2.0) - 2.5 * max(0.0, psi_hat - 4.2) ** 2
-        refined.append({
-            "rho": r, "psi": psi_hat, "nm": nm, "nn": nn, "is_wgd": is_wgd,
-            "joint": joint, "ll_cn_raw": ll_cn_raw, "snv_fit": snv_fit,
+        cn_modes.append({
+            "rho": r, "psi": psi_hat, "psi_marg": p, "ss": ss, "sp": sp,
+            "ll_cn": ll_cn, "is_wgd": is_wgd, "nm_v": nm_v, "nn_v": nn_v, "lp": best_lp,
         })
 
-    if not refined:
-        return {
-            'purity': 0.0, 'dna_fraction': 0.0, 'ploidy': 2.0, 'is_wgd': False, 'wgd_posterior': 0.0,
-            'n_major': np.ones(n_segs, dtype=np.int32), 'n_minor': np.ones(n_segs, dtype=np.int32),
-            'total_cn': np.full(n_segs, 2, dtype=np.int32), 'seg_ccf': np.zeros(n_segs, dtype=np.float64),
-            'n_clones': 1, 'clone_ccfs': [0.0], 'clone_weights': [1.0],
-            'snv_ccf': np.zeros(n_snv_out, dtype=np.float64), 'snv_mult': np.ones(n_snv_out, dtype=np.int32),
-            'switch_error_rate': float(sw_err),
-            'diagnostics': {'converged': True, 'n_iter': 0, 'max_iter': 500, 'cap_hit': False, 'nan_count': 0, 'inf_count': 0, 'warnings': warnings},
-        }
-    refined.sort(key=lambda x: -x["joint"])
+    if not cn_modes:
+        return _diploid_result(n_segs, n_snv_out, sw_err, warnings)
+
+    cn_modes.sort(key=lambda x: (-x["ll_cn"], x["psi"], x["rho"]))
+    # Keep top 8 CN modes plus best representative of each WGD class and low-ploidy band
+    cand_modes = list(cn_modes[:8])
+    for want_wgd in (False, True):
+        if not any(x["is_wgd"] == want_wgd for x in cand_modes):
+            pick = next((x for x in cn_modes if x["is_wgd"] == want_wgd), None)
+            if pick is not None:
+                cand_modes.append(pick)
+    if not any(x["psi"] < 2.5 for x in cand_modes):
+        pick = next((x for x in cn_modes if x["psi"] < 2.5), None)
+        if pick is not None:
+            cand_modes.append(pick)
+
+    snv_conc = conc
+    refined: list[dict[str, Any]] = []
+    for x in cand_modes:
+        snv_fit = None
+        if has_snv:
+            nm_tmp = np.ones(n_segs, dtype=np.int32)
+            nn_tmp = np.ones(n_segs, dtype=np.int32)
+            nm_tmp[ok_seg] = x["nm_v"]
+            nn_tmp[ok_seg] = x["nn_v"]
+            snv_fit = _fit_snv_clones_bic(vseg_fit, vdp_fit, valt_fit, nm_tmp, nn_tmp, x["rho"], conc=snv_conc, max_iter=200)
+        joint = x["ll_cn"] + (-0.5 * snv_fit["bic"] if snv_fit is not None else 0.0)
+        entry = dict(x)
+        entry["snv_fit"] = snv_fit
+        entry["joint"] = joint
+        refined.append(entry)
+
+    refined.sort(key=lambda x: (-x["joint"], x["psi"], x["rho"]))
     best = refined[0]
 
-    # Exact diploid null check: EBIC (Chen & Chen 2008) over (rho, psi, sigma_alt) + n_altered states,
-    # including the combinatorial penalty 2 * ln C(n_valid, n_altered) for choosing which segments are altered.
-    n_valid = int(np.sum(w_raw > 0))
-    n_altered = int(np.sum(((best["nm"] != 1) | (best["nn"] != 1)) & (w_raw > 0)))
-    dll_null = best["ll_cn_raw"] - null_ll
-    ebic_comb = 2.0 * float(gammaln(n_valid + 1) - gammaln(n_altered + 1) - gammaln(max(n_valid - n_altered, 0) + 1)) if (0 < n_altered < n_valid) else 0.0
-    bic_thresh = (3.0 + n_altered) * math.log(max(n_valid + sseg.size, 20)) + ebic_comb
+    # Exact canonical BIC test on the marginalized CN GLRT against the diploid null H0
+    max_ll_cn = max(x["ll_cn"] for x in cn_modes)
+    dll_null = max_ll_cn - null_ll
+    bic_thresh = 0.5 * _NULL_BIC_PARAMS * math.log(max(n_valid, 20))
     if dll_null <= bic_thresh:
-        return {
-            "purity": 0.0, "dna_fraction": 0.0, "ploidy": 2.0, "is_wgd": False, "wgd_posterior": 0.0,
-            "n_major": np.ones(n_segs, dtype=np.int32), "n_minor": np.ones(n_segs, dtype=np.int32),
-            "total_cn": np.full(n_segs, 2, dtype=np.int32), "seg_ccf": np.zeros(n_segs, dtype=np.float64),
-            "n_clones": 1, "clone_ccfs": [0.0], "clone_weights": [1.0],
-            "snv_ccf": np.zeros(n_snv_out, dtype=np.float64), "snv_mult": np.ones(n_snv_out, dtype=np.int32),
-            "switch_error_rate": float(sw_err), "dll_null": round(float(dll_null), 2), "bic_thresh": round(float(bic_thresh), 2),
-            "diagnostics": {"converged": True, "n_iter": len(refined), "max_iter": 500, "cap_hit": False, "nan_count": 0, "inf_count": 0, "warnings": warnings},
-        }
+        return _diploid_result(n_segs, n_snv_out, sw_err, warnings, n_iter=len(refined), dll_null=dll_null, bic_thresh=bic_thresh)
 
-    # Compute WGD posterior from best diploid vs best WGD mode
+    # Re-run winning mode's SNV EM up to 2000 iterations if it did not converge in the 200-iter ranking pass
+    sf = best["snv_fit"]
+    rho = float(best["rho"])
+    psi = float(best["psi"])
+    # Final per-segment MAP state assignment across ALL segments (including w == 0)
+    bc_all = _convolve_baf_table(baf_table, p_grid, best["sp"])
+    sig_all = np.sqrt(se_all * se_all + best["ss"] ** 2 + _SIGMA_LRR_FLOOR ** 2)
+    dg = max(rho * best["psi_marg"] + 2.0 * (1.0 - rho), 1.0e-3)
+    ds = np.maximum(rho * priors.ct + 2.0 * (1.0 - rho), 1.0e-3)
+    mu_all = np.log2(ds / dg)
+    pm_all = np.clip((rho * sa + (1.0 - rho)) / ds, float(p_grid[0]), float(p_grid[-1]))
+    d_all = lrr[:, None] - mu_all[None, :]
+    ll_l_all = _STUDENT_T_C - np.log(sig_all[:, None]) - 0.5 * (_LRR_T_DF + 1.0) * np.log1p((d_all * d_all) / (_LRR_T_DF * sig_all[:, None] ** 2))
+    ll_b_all = _interp_baf_rows(bc_all, p_grid, pm_all)
+    bk_all = np.argmax(best["lp"][None, :] + ll_l_all + ll_b_all, axis=1)
+    nm_out = sa[bk_all].astype(np.int32, copy=True)
+    nn_out = sb[bk_all].astype(np.int32, copy=True)
+    if sf is not None and not sf["converged"]:
+        sf = _fit_snv_clones_bic(vseg_fit, vdp_fit, valt_fit, nm_out, nn_out, rho, conc=snv_conc, max_iter=2000)
+
     dip_modes = [x["joint"] for x in refined if not x["is_wgd"]]
     wgd_modes = [x["joint"] for x in refined if x["is_wgd"]]
     if dip_modes and wgd_modes:
@@ -867,15 +1188,14 @@ def infer_cnv_ploidy(
     else:
         wgd_post = 1.0 if best["is_wgd"] else 0.0
 
-    rho = float(best["rho"])
-    psi = float(best["psi"])
-    dna_frac = (rho * psi) / max(rho * psi + 2.0 * (1.0 - rho), 1e-6)
-    sf = best["snv_fit"]
+    dna_frac = (rho * psi) / max(rho * psi + 2.0 * (1.0 - rho), 1.0e-6)
     snv_ccf_out = np.zeros(n_snv_out, dtype=np.float64)
     snv_mult_out = np.ones(n_snv_out, dtype=np.int32)
     if sf is None:
-        sf = {"n_clones": 1, "clone_ccfs": [1.0], "clone_weights": [1.0],
-              "snv_ccf": snv_ccf_out, "snv_mult": snv_mult_out, "converged": True, "n_iter": 0}
+        sf = {
+            "n_clones": 1, "clone_ccfs": [1.0], "clone_weights": [1.0],
+            "snv_ccf": snv_ccf_out, "snv_mult": snv_mult_out, "converged": True, "n_iter": 0,
+        }
     else:
         if n_snv_out > 0 and has_snv:
             snv_ccf_out[vok] = sf["snv_ccf"]
@@ -890,23 +1210,48 @@ def infer_cnv_ploidy(
         "ploidy": round(psi, 6),
         "is_wgd": bool(best["is_wgd"]),
         "wgd_posterior": round(float(wgd_post), 6),
-        "n_major": best["nm"],
-        "n_minor": best["nn"],
-        "total_cn": best["nm"] + best["nn"],
-        "seg_ccf": np.where((best["nm"] != 1) | (best["nn"] != 1), 1.0, 0.0),
+        "n_major": nm_out,
+        "n_minor": nn_out,
+        "total_cn": nm_out + nn_out,
+        "seg_ccf": np.where((nm_out != 1) | (nn_out != 1), 1.0, 0.0),
         "n_clones": int(sf["n_clones"]),
         "clone_ccfs": sf["clone_ccfs"],
         "clone_weights": sf["clone_weights"],
         "snv_ccf": sf["snv_ccf"],
         "snv_mult": sf["snv_mult"],
-        "switch_error_rate": round(float(sw_err), 6), "dll_null": round(float(dll_null), 2), "bic_thresh": round(float(bic_thresh), 2),
+        "switch_error_rate": round(float(sw_err), 6),
+        "dll_null": round(float(dll_null), 2),
+        "bic_thresh": round(float(bic_thresh), 2),
         "diagnostics": {
             "converged": bool(sf["converged"]),
             "n_iter": int(sf.get("n_iter", len(refined))),
-            "max_iter": 500,
+            "max_iter": 2000,
             "cap_hit": bool(not sf["converged"]),
             "nan_count": 0,
             "inf_count": 0,
             "warnings": warnings,
         },
     }
+
+
+def infer_cnv_ploidy(
+    seg_lrr: np.ndarray,
+    seg_weights: np.ndarray,
+    snp_seg: np.ndarray,
+    snp_dp_t: np.ndarray,
+    snp_alt_t: np.ndarray,
+    *,
+    snp_ps: np.ndarray | None = None,
+    snp_phase: np.ndarray | None = None,
+    snv_seg: np.ndarray | None = None,
+    snv_dp_t: np.ndarray | None = None,
+    snv_alt_t: np.ndarray | None = None,
+    threads: int = 1,
+) -> dict[str, Any]:
+    """Joint hierarchical marginalized allele-specific CNV, purity, ploidy, WGD, and CCF inference."""
+    return _infer_cnv_ploidy_impl(
+        seg_lrr, seg_weights, snp_seg, snp_dp_t, snp_alt_t,
+        snp_ps=snp_ps, snp_phase=snp_phase,
+        snv_seg=snv_seg, snv_dp_t=snv_dp_t, snv_alt_t=snv_alt_t,
+        seg_lrr_se=None, threads=threads,
+    )

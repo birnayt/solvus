@@ -2,6 +2,25 @@
 
 All notable changes to SOLVUS are documented in this file.
 
+## [0.3.0] - 2026-12-20
+
+### Added
+- **Chunk-robust normal-only `kappa_sub` & hierarchical-Bayes BMA VAF prior (`bam_scanner.hpp`):** Replaced pooled RT-BB calibration with up to 16 centered chunks (`kMaxCalChunks = 16`) initialized at the site-count-weighted median and refined by Student-t4 (`kRtbbChunkDf = 4.0`) profile-deviance IRLS (cutting within-BAM region variation from 73x to 1.27x while keeping 100% tumor-LOH invariance). Eliminated `eb_w0 = 6.0` (and `q_det_floor = 0.20` / `p_det_bar_floor = 0.35` for SNVs; `pi_som_indel` retains both) via a 37-model Bayesian model average over Beta VAF priors with a unit-information KL prior (`kVafPriorInfo = 2.0`) and exact Gamma-Poisson thinned-process marginal evidence (Jeffreys shape `a0_pi = 0.5`).
+- **Continuous `AS - XS` mapping quality & canonicalized constants (`bam_scanner.hpp`):** Replaced the `gap <= 10` step in `effective_mapq` (and `effective_mapq_split`) with continuous slope `kSuboptMapqSlope = 2` (empirical conservative slope; Karlin-Altschul `10 * log10(e) * lambda = 6.01` for `(+1, -4)`), tied `kDiscordantMapqCap = kMinMidMapq - 1 = 14`, and raised normal SNV pileup floor from Q8 to `kMinNormalSnvBq = 10` (`P_err <= 0.1`).
+- **Symmetric indel likelihood & 10/12 repeat-bin RT-BB MAP dispersions (`models.hpp`, `bam_scanner.hpp`, `_twin.py`, `bindings.cpp`):** Extended unified shared-overdispersion null, `eps_q20` quality tier, exact Binomial `H_art_shared` (using `c.n_alt` consistently across all hypotheses), length-stratified (`len == 1` vs `len >= 2`) Q30 indel error calibration (`kIndelEpsFloor = 2.0e-6`), and joint EB EM (`pi_som_indel`, `pi_art_shared_indel`) to indels. Canonicalized `rep_snv_kappa[1..2]` via 2-component RT-BB MAP and `kappa_ins[0..3]` / `kappa_del[0..3]` via 3-component RT-BB MAP (`BB + Bin(0.5) + BB(0.8, 3.0)`); `rep_snv_kappa[3]` stays fixed at 15.0 (fitting it increased SNV FPs).
+- **Structural deletions 251 to 2,000 bp (`bam_scanner.hpp`, `haplotype_realign.hpp`):** Added `SA:Z` supplementary split-read (`kMaxSvDelLen = 2000`, `kMinSvQueryUnique = 10`) plus data-driven discordant-pair (`isize_median`, `isize_sigma`) structural deletion calling with dual-breakpoint normal checks and exact normalized VCF `REF`/`ALT`, scored through the unified 16-hypothesis model.
+- **Hierarchical marginalized CNV, purity/ploidy, WGD & clonal CCF (`ploidy.py`, `somatic.py`):** Replaced un-marginalized `argmax` and ad-hoc ploidy kinks (`-0.8|psi-2|`, `-2.5(psi-4.2)_+^2`) with exact `logsumexp` marginalization over `(n_A, n_B)` under an analytical undoubled/doubled `{0x, 2x}` Poisson prior (`0.75 / 0.25`) convolved with a segment-level reflected-Gaussian BAF random effect (`_SIGMA_P_GRID`). Added fine continuous Beta-Binomial `conc` / `conc_null` GLRT (budget `max(500, 65536 // n_good)` up to 64 segments), shared 2% Student-t outlier component, empirical-Bayes within-segment 100 kb LRR SE, `good_baf`-only baseline centering, and exact missing-data left-truncated clonal CCF EM with VDM splitting and `Dirichlet(1)`-marginalized multiplicity Occam correction (recovering 14/14 WGD and 14/14 clone counts).
+- **Channel diagnostics & mandatory invariance tests:** Exposed `pi_art_shared_indel`, `rep_snv_kappa`, `kappa_ins`, `kappa_del`, `eps_ins`, `eps_del`, `eps_ins_long`, `eps_del_long`, `isize_median`, and `isize_sigma` in `summary.json` `channel_summary`; emitted explicit `diagnostics.warnings` when `run_cnv` skips `< 3` mappable segments; expanded `tests/` to 50 passing tests including Poisson depth-preserving/rising-depth PBMC3k nulls and row/column/segment/BED shuffle invariance.
+- **Community contributions (PRs #1 to #5):** Included C++20 `<cstddef>` / `std::size_t` portability (`#1`), `SEQ='*'` OOB and `QUAL='*'` (`0xFF`) memory-safety guards with `tumor_no_qual` warning and deterministic `all_no_qual` UMI collapse (`#2`, plus matching guards in the new v0.3.0 indel/SA paths), raw normal MAPQ and microhomology/large-insertion split-read fixes (`#3`), pybind11 CSR/array bounds validation and OpenMP thread clamping (`#4`), and Python input validation / safe stale `.tbi` removal / pysam fallback hardening (`#5`).
+
+### Fixed
+- Moved `#include <pybind11/numpy.h>` ahead of `#include <cstring>` in `src/solvus_core/bindings.cpp` for GCC 15 / glibc 2.40 compatibility (`-Werror` on `_POSIX_C_SOURCE` redefinition).
+- Fixed `H_art_shared` indel scoring to use `c.n_alt` consistently so an unrelated nearby germline indel no longer suppresses `H_art_shared`.
+- Raised `realign_bam` prefilter retention for `GERMLINE`/`ARTIFACT_SHARED` indels with `t_alt >= 3` and normal VAF `< 0.20` ahead of TiN EM.
+- Fixed `_estimate_baf_conc_pair` under-sampling on few-segment single-chromosome nulls by using a 65,536-SNP total budget (eliminating false `conc = 0.0` fallback on full-chromosome arms).
+- Raised clonal CCF EM `max_iter` from 500 to 2,000 so strongly left-truncated mixtures converge cleanly (`converged = true, cap_hit = false` on all evaluated runs).
+- Removed unused `log_lens` variable in `ploidy.py`.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

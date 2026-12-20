@@ -1,4 +1,4 @@
-"""Unit, differential-twin, contract, security, and regression tests for SOLVUS v0.2.0."""
+"""Unit, differential-twin, contract, security, and regression tests for SOLVUS v0.3.0."""
 from __future__ import annotations
 
 import gzip
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.filterwarnings("error")
 
 
 def test_version_and_zero_knob_api():
-    assert solvus.__version__ == "0.2.0"
+    assert solvus.__version__ == "0.3.0"
     allowed = {
         "call_somatic": {
             "tumor_bam", "ref_fasta", "out_dir", "normal_bam", "region", "regions_bed",
@@ -387,3 +387,553 @@ def test_empty_segments_rejects_nan_snps_and_adaptive_pelt():
     segs_gain = ploidy_mod.segment_bins_joint(chrs, starts, lrr_gain, s_bin, dp, alt_null, end=ends)
     bps = sorted({int(s[1]) for s in segs_gain} | {int(s[2]) for s in segs_gain})
     assert 4_000_000 in bps and 4_800_000 in bps
+
+
+# --- Added in v0.3.0 (SNV calibration and BMA) ---
+def test_v030_chunk_robust_kappa_q10_normal_and_bma_stability(tmp_path: Path):
+    pysam = pytest.importorskip("pysam")
+    rng = np.random.default_rng(3030)
+    # 400 kb -> 4 deterministic 100 kb calibration chunks; inject 1 heavily noisy normal chunk
+    # and confirm Student-t4 IRLS keeps mean_kappa_sub high and 1t == 4t byte-identical.
+    L = 400_000
+    # Avoid long homopolymers so rep_bin == 0 across interior bases
+    bases = np.array(list("ACGT"))
+    seq_arr = rng.integers(0, 4, size=L)
+    for i in range(2, L):
+        if seq_arr[i] == seq_arr[i - 1] and seq_arr[i] == seq_arr[i - 2]:
+            seq_arr[i] = (seq_arr[i] + 1) % 4
+    seq_arr[50_000] = 0  # A -> G somatic with a single Q8 normal alt error
+    seq_arr[150_000] = 0  # A -> G site with a single Q20 normal alt read
+    seq = "".join(bases[seq_arr])
+    fa = tmp_path / "r400.fa"
+    fa.write_text(f">chrS\n{seq}\n")
+    (tmp_path / "r400.fa.fai").write_text(f"chrS\t{L}\t6\t{L}\t{L+1}\n")
+    hdr = pysam.AlignmentHeader.from_dict({"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"SN": "chrS", "LN": L}]})
+
+    def tile_chunk(reads, start0, depth, err_rate, hot_every, tag_prefix):
+        rlen = 120
+        step = 40
+        for pos in range(start0, start0 + 8_000, step):
+            for ri in range(depth):
+                rs = list(seq[pos : pos + rlen])
+                if hot_every > 0:
+                    for off in range(15, rlen - 15):
+                        g = pos + off
+                        if g % hot_every == 0 and ri < 3:
+                            rs[off] = "T" if rs[off] != "T" else "C"
+                elif err_rate > 0 and rng.random() < err_rate * 20:
+                    off = int(rng.integers(15, rlen - 15))
+                    rs[off] = "T" if rs[off] != "T" else "C"
+                a = pysam.AlignedSegment(hdr)
+                a.query_name = f"{tag_prefix}_{pos}_{ri}"
+                a.reference_id = 0
+                a.reference_start = pos
+                a.query_sequence = "".join(rs)
+                a.query_qualities = pysam.qualitystring_to_array("I" * rlen)
+                a.mapping_quality = 60
+                a.cigar = [(0, rlen)]
+                r1 = (ri % 2 == 0)
+                a.flag = 0x1 | 0x2 | (0x40 if r1 else (0x80 | 0x10))
+                reads.append(a)
+
+    def add_locus(reads, pos0, n_ref, n_alt, alt_bq, tag):
+        rlen = 120
+        st = pos0 - 60
+        for ri in range(n_ref + n_alt):
+            rs = list(seq[st : st + rlen])
+            qs = [40] * rlen
+            if ri < n_alt:
+                rs[60] = "G"
+                qs[60] = alt_bq
+            a = pysam.AlignedSegment(hdr)
+            a.query_name = f"{tag}_{ri}"
+            a.reference_id = 0
+            a.reference_start = st
+            a.query_sequence = "".join(rs)
+            a.query_qualities = pysam.qualitystring_to_array("".join(chr(33 + q) for q in qs))
+            a.mapping_quality = 60
+            a.cigar = [(0, rlen)]
+            f1 = (ri % 2 == 0)
+            r1 = ((ri // 2) % 2 == 0)
+            is_rev = (not r1) if f1 else r1
+            a.flag = 0x1 | 0x2 | (0x10 if is_rev else 0x20) | (0x40 if r1 else 0x80)
+            reads.append(a)
+
+    t_reads, n_reads = [], []
+    # 3 clean chunks (0, 100k, 200k) + 1 heavily corrupted pericentromere-like outlier chunk (300k)
+    for ci, cs0 in enumerate((10_000, 110_000, 210_000, 310_000)):
+        tile_chunk(t_reads, cs0, 12, 0.0, 0, f"tc{ci}")
+        tile_chunk(n_reads, cs0, 12, 0.0, 120 if ci == 3 else 0, f"nc{ci}")
+    add_locus(t_reads, 50_000, 35, 6, 37, "tl1")
+    add_locus(n_reads, 50_000, 35, 1, 8, "nl1")    # single Q8 normal alt error (< kMinNormalSnvBq = 10)
+    add_locus(t_reads, 150_000, 35, 6, 37, "tl2")
+    add_locus(n_reads, 150_000, 35, 1, 25, "nl2")   # single Q25 normal alt read (>= 10)
+
+    def write_bam(path: Path, reads):
+        reads.sort(key=lambda x: x.reference_start)
+        with pysam.AlignmentFile(str(path), "wb", header=hdr) as out:
+            for r in reads:
+                out.write(r)
+        pysam.index(str(path))
+
+    tb, nb = tmp_path / "t.bam", tmp_path / "n.bam"
+    write_bam(tb, t_reads)
+    write_bam(nb, n_reads)
+    o1, o4 = tmp_path / "o1", tmp_path / "o4"
+    s1 = solvus.call_somatic(str(tb), str(fa), str(o1), normal_bam=str(nb), region="chrS:1-400000", threads=1)
+    s4 = solvus.call_somatic(str(tb), str(fa), str(o4), normal_bam=str(nb), region="chrS:1-400000", threads=4)
+    assert json.dumps(s1, sort_keys=True) == json.dumps(s4, sort_keys=True)
+    v1 = gzip.open(o1 / "somatic.vcf.gz", "rb").read()
+    assert v1 == gzip.open(o4 / "somatic.vcf.gz", "rb").read()
+    # Chunk-robust kappa_sub must not collapse to the 200 floor from 1 outlier chunk out of 4
+    assert s1["channel_summary"]["mean_kappa_sub"] > 2000.0
+    # Sparse candidate set must not collapse the BMA VAF prior into a sharp spike
+    assert s1["channel_summary"]["vaf_alpha"] + s1["channel_summary"]["vaf_beta"] < 15.0
+    # Q8 normal alt is excluded from NAD; Q25 normal alt is counted as NAD=1
+    rec_map = {}
+    for ln in v1.decode().splitlines():
+        if ln.startswith("#"):
+            continue
+        p = ln.split("\t")
+        info = dict(kv.split("=", 1) for kv in p[7].split(";") if "=" in kv)
+        rec_map[int(p[1])] = (p[6], int(info["NAD"]))
+    assert rec_map[50_001][1] == 0
+    if 150_001 in rec_map:
+        assert rec_map[150_001][1] == 1
+
+
+# --- Added in v0.3.0 (indel dispersion and structural deletions) ---
+def test_twin_parity_v030_indels_500_loci():
+    """500-locus differential parity between C++20 and pure-Python _twin for symmetric indel scoring."""
+    rng = np.random.default_rng(20260301)
+    ch = {
+        "eps_f1r2": rng.uniform(2.5e-5, 2e-3, 12).tolist(),
+        "eps_f2r1": rng.uniform(2.5e-5, 2e-3, 12).tolist(),
+        "kappa_sub": rng.uniform(400.0, 12000.0, 12).tolist(),
+        "eps_n": rng.uniform(1e-4, 2e-3, 12).tolist(),
+        "kappa_n": rng.uniform(300.0, 8000.0, 12).tolist(),
+        "rep_snv_mult": [1.0, 2.2, 7.5, 22.0],
+        "rep_snv_kappa": [2500.0, 1800.0, 420.0, 15.0],
+        "eps_ins": [2e-6, 8e-6, 6e-5, 3e-4],
+        "eps_del": [5e-6, 2e-5, 1e-4, 4e-4],
+        "eps_ins_long": [2e-6, 4e-6, 2e-5, 1.5e-4],
+        "eps_del_long": [2e-6, 6e-6, 3e-5, 2e-4],
+        "eps_ins_n": [5e-5, 5e-5, 8e-5, 3e-4],
+        "eps_del_n": [5e-5, 5e-5, 1.2e-4, 4e-4],
+        "kappa_ins": [900.0, 220.0, 180.0, 12.0],
+        "kappa_del": [2400.0, 650.0, 140.0, 9.0],
+        "end_err_mult": [4.0, 1.5, 1.0],
+        "bq_err_mult": [2.0, 1.0, 0.5],
+        "eps_q20": 4e-4,
+        "pi_som": 2e-5,
+        "pi_som_indel": 8e-6,
+        "pi_art_shared": 1e-6,
+        "pi_art_shared_indel": 7e-7,
+        "vaf_alpha": 2.1,
+        "vaf_beta": 18.0,
+        "tin_fraction": 0.02,
+    }
+    max_rel = 0.0
+    for i in range(500):
+        is_ind = bool(i % 4 != 0)
+        n_q = rng.integers(0, 15, 3).tolist()
+        k_q = [int(rng.integers(0, x + 1)) for x in n_q]
+        if i % 2 == 0:
+            n_f1g = rng.integers(0, 6, 9).tolist()
+            k_f1g = [int(rng.integers(0, x + 1)) for x in n_f1g]
+            n_f2g = rng.integers(0, 6, 9).tolist()
+            k_f2g = [int(rng.integers(0, x + 1)) for x in n_f2g]
+            nf1, kf1 = sum(n_f1g), sum(k_f1g)
+            nf2, kf2 = sum(n_f2g), sum(k_f2g)
+        else:
+            n_f1g = k_f1g = n_f2g = k_f2g = [0] * 9
+            nf1 = int(rng.integers(0, 40)); kf1 = int(rng.integers(0, nf1 + 1))
+            nf2 = int(rng.integers(0, 40)); kf2 = int(rng.integers(0, nf2 + 1))
+        ta = sum(k_q) + kf1 + kf2
+        td = sum(n_q) + nf1 + nf2
+        if ta == 0:
+            kf1 += 1; nf1 += 1; ta += 1; td += 1
+            if sum(n_f1g) == nf1 - 1 and nf1 > 1:
+                n_f1g[8] += 1; k_f1g[8] += 1
+        tr = td - ta
+        ndp = int(rng.integers(0, 80))
+        nalt = int(rng.integers(0, ndp + 1)) if ndp > 0 else 0
+        # Exercise n_nearby_indel > n_alt and > n_dp (must not break shared-artifact likelihood)
+        n_near = int(rng.integers(0, ndp + 50)) if is_ind else 0
+        ref_i = int(rng.integers(0, 4))
+        alt_i = (ref_i + int(rng.integers(1, 4))) % 4
+        c = {
+            "is_indel": is_ind,
+            "is_del": bool(rng.integers(0, 2)),
+            "has_normal": bool(i % 5 != 0),
+            "ref_idx": ref_i, "alt_idx": alt_i,
+            "rep_bin": int(rng.integers(0, 4)),
+            "indel_len": int(rng.choice([1, 2, 5, 30, 600, 1500])) if is_ind else 1,
+            "k_q": k_q, "n_q": n_q,
+            "k_q3_f1r2": kf1, "n_q3_f1r2": nf1,
+            "k_q3_f2r1": kf2, "n_q3_f2r1": nf2,
+            "k_q3_f1_g": k_f1g, "n_q3_f1_g": n_f1g,
+            "k_q3_f2_g": k_f2g, "n_q3_f2_g": n_f2g,
+            "t_ss_ref": tr, "t_ss_alt": ta, "t_other_alt": int(rng.integers(0, 3)),
+            "t_alt_f1r2": kf1, "t_alt_f2r1": ta - kf1,
+            "t_ref_f1r2": max(0, nf1 - kf1), "t_ref_f2r1": max(0, tr - (nf1 - kf1)),
+            "t_alt_fwd": ta // 2, "t_alt_rev": ta - ta // 2,
+            "t_ref_fwd": tr // 2, "t_ref_rev": tr - tr // 2,
+            "end_ref": [1, 2, max(0, tr - 3)], "end_alt": [0, 0, ta],
+            "clip_ref": [0, 1, max(0, tr - 1)], "clip_alt": [0, 0, ta],
+            "bq_ref": [0, 1, max(0, tr - 1)], "bq_alt": [0, 0, ta],
+            "mq_ref": [0, 0, tr], "mq_alt": [0, 0, ta],
+            "nm_ref": [0, 0, tr], "nm_alt": [0, 0, ta],
+            "n_dp": ndp, "n_alt": nalt, "n_nearby_indel": n_near,
+        }
+        vc = _core.score_somatic_locus(c, ch)
+        vt = _twin.score_somatic_locus(c, ch)
+        for a, b in zip(vc, vt):
+            assert math.isfinite(a) == math.isfinite(b)
+            if math.isfinite(a):
+                max_rel = max(max_rel, abs(a - b) / max(1.0, abs(b)))
+    assert max_rel <= 1e-9, f"twin mismatch: {max_rel:.3e}"
+
+
+def test_h_art_shared_ignores_nearby_germline_indel():
+    """A high-VAF unrelated nearby normal indel must not suppress H_art_shared when c.n_alt matches tumor VAF."""
+    ch = {
+        "eps_del": [2e-6, 3e-6, 2e-5, 2e-4],
+        "eps_del_long": [2e-6, 2e-6, 1.5e-5, 2e-4],
+        "eps_del_n": [5e-5, 5e-5, 5e-5, 4e-4],
+        "kappa_del": [5000.0, 1000.0, 300.0, 200.0],
+        "pi_som_indel": 1e-6,
+        "pi_art_shared_indel": 2e-6,
+        "vaf_alpha": 1.4,
+        "vaf_beta": 24.0,
+    }
+    c = {
+        "is_indel": True, "is_del": True, "has_normal": True, "rep_bin": 3, "indel_len": 2,
+        "k_q3_f1r2": 4, "n_q3_f1r2": 110, "k_q3_f2r1": 3, "n_q3_f2r1": 111,
+        "t_ss_ref": 214, "t_ss_alt": 7,
+        "t_alt_f1r2": 4, "t_alt_f2r1": 3, "t_ref_f1r2": 106, "t_ref_f2r1": 108,
+        "t_alt_fwd": 3, "t_alt_rev": 4, "t_ref_fwd": 107, "t_ref_rev": 107,
+        "end_ref": [0, 0, 214], "end_alt": [0, 0, 7],
+        "clip_ref": [0, 0, 214], "clip_alt": [0, 0, 7],
+        "bq_ref": [0, 0, 214], "bq_alt": [0, 0, 7],
+        "mq_ref": [0, 0, 214], "mq_alt": [0, 0, 7],
+        "nm_ref": [0, 0, 214], "nm_alt": [0, 0, 7],
+        "n_dp": 262, "n_alt": 9, "n_nearby_indel": 159,
+    }
+    _, post, *_ = _core.score_somatic_locus(c, ch)
+    assert post < 0.01
+
+
+def test_rtbb_synthetic_recovery():
+    """Verify exact 2- and 3-component RT-BB MAP recover dispersion kappa under germline + shared hotspots."""
+    rng = np.random.default_rng(77)
+    n_sites = 400_000
+    depth = 60
+    pi_g = 5.6e-5
+    for true_mu, true_kap in [(5e-4, 25.0), (2e-4, 250.0), (1e-4, 2500.0)]:
+        u = rng.random(n_sites)
+        is_g = u < pi_g
+        p = rng.beta(true_kap * true_mu, true_kap * (1.0 - true_mu), n_sites)
+        p[is_g] = 0.5
+        k = rng.binomial(depth, p)
+        h = [[int((k == j).sum()) for j in range(4)]]
+        mu_hat, kap_hat = _core.fit_rtbb_map(h, [n_sites * depth], [n_sites], pi_g, 1e-4, 150.0)
+        assert 0.5 * true_kap <= kap_hat <= 2.0 * true_kap, (true_kap, kap_hat, mu_hat)
+
+    # 3-component RT-BB with injected shared-hotspot component BB(0.8, 3.0) must not collapse high kappa
+    true_mu, true_kap, true_ps = 3e-5, 2000.0, 5e-4
+    n3 = 600_000
+    u = rng.random(n3)
+    p = rng.beta(true_kap * true_mu, true_kap * (1.0 - true_mu), n3)
+    m_g = u < pi_g
+    m_s = (u >= pi_g) & (u < pi_g + true_ps)
+    p[m_g] = 0.5
+    p[m_s] = rng.beta(0.8, 3.0, int(m_s.sum()))
+    k = rng.binomial(depth, p)
+    h3 = [[int((k == j).sum()) for j in range(6)]]
+    mu3, kap3, ps3 = _core.fit_rtbb3_map(h3, [n3 * depth], [n3], pi_g, 5e-5, 200.0)
+    assert kap3 >= 800.0, (true_kap, kap3, mu3, ps3)
+    assert 0.25 * true_ps <= ps3 <= 4.0 * true_ps
+
+
+@pytest.mark.skipif(not _core.HAVE_HTSLIB, reason="htslib not compiled in")
+def test_rtbb_loh_invariance_and_sa_structural_del(tmp_path: Path):
+    """Normal-only repeat-bin RT-BB is bit-invariant to tumor LOH, and SA+discordant calls >250 bp DELs."""
+    pysam = pytest.importorskip("pysam")
+    rng = np.random.default_rng(91)
+    L = 40_000
+    seq = "".join(rng.choice(list("ACGT"), size=L))
+    fa = tmp_path / "sv.fa"
+    fa.write_text(f">chrS\n{seq}\n")
+    (tmp_path / "sv.fa.fai").write_text(f"chrS\t{L}\t6\t{L}\t{L+1}\n")
+    hdr = pysam.AlignmentHeader.from_dict({"HD": {"VN": "1.6", "SO": "coordinate"}, "SQ": [{"SN": "chrS", "LN": L}]})
+
+    def add_sv_del(reads, tag, pos0, dlen, n_sa, n_dp):
+        # Delete seq[pos0+1 : pos0+1+dlen]; anchor is pos0 (pos1 = pos0 + 1)
+        bp1_end = pos0 + 1
+        bp2_start = pos0 + 1 + dlen
+        for i in range(n_sa):
+            left_len = 60 + (i * 5) % 45
+            right_len = 150 - left_len
+            rs = bp1_end - left_len
+            qseq = seq[rs:bp1_end] + seq[bp2_start:bp2_start + right_len]
+            rev = (i % 2 == 1)
+            st_ch = "-" if rev else "+"
+            a = pysam.AlignedSegment(hdr)
+            a.query_name = f"sa_{tag}_{i}"
+            a.reference_id = 0; a.reference_start = rs
+            a.query_sequence = qseq
+            a.query_qualities = pysam.qualitystring_to_array("I" * 150)
+            a.mapping_quality = 60
+            a.cigar = [(0, left_len), (4, right_len)]
+            a.flag = 0x1 | (0x10 if rev else 0) | 0x40
+            a.set_tag("NM", 0); a.set_tag("AS", left_len); a.set_tag("XS", 0)
+            a.set_tag("SA", f"chrS,{bp2_start + 1},{st_ch},{left_len}S{right_len}M,60,0;")
+            reads.append(a)
+        for i in range(n_dp):
+            r1s = pos0 - 250 - (i * 7) % 60
+            r2s = bp2_start + 40 + (i * 11) % 60
+            tlen = (r2s + 150) - r1s
+            a = pysam.AlignedSegment(hdr)
+            a.query_name = f"dp_{tag}_{i}"
+            a.reference_id = 0; a.reference_start = r1s
+            a.next_reference_id = 0; a.next_reference_start = r2s
+            a.template_length = tlen
+            a.query_sequence = seq[r1s:r1s + 150]
+            a.query_qualities = pysam.qualitystring_to_array("I" * 150)
+            a.mapping_quality = 60; a.cigar = [(0, 150)]
+            a.flag = 0x1 | 0x20 | (0x40 if i % 2 == 0 else 0x80)
+            a.set_tag("NM", 0); a.set_tag("AS", 150); a.set_tag("XS", 0)
+            reads.append(a)
+
+    def mk_bam(path: Path, is_tum: bool, loh: bool):
+        reads = []
+        # Uniform proper-pair background (400 bp insert) around the 3 test loci + calibration span
+        for i in range(6000):
+            r1s = 500 + (i * 5) % (L - 1000)
+            r2s = r1s + 250
+            for is_r2, st in ((False, r1s), (True, r2s)):
+                a = pysam.AlignedSegment(hdr)
+                a.query_name = f"bg_{i}"
+                a.reference_id = 0; a.reference_start = st
+                a.next_reference_id = 0; a.next_reference_start = r1s if is_r2 else r2s
+                a.template_length = -400 if is_r2 else 400
+                qs = list(seq[st:st + 150])
+                if is_tum and loh and (st % 200 == 0):
+                    # Inject heavy allele-fraction shift simulating tumor LOH/somatic load
+                    qs[75] = "A" if qs[75] != "A" else "G"
+                a.query_sequence = "".join(qs)
+                a.query_qualities = pysam.qualitystring_to_array("I" * 150)
+                a.mapping_quality = 60; a.cigar = [(0, 150)]
+                f1_pair = (i % 2 == 0)
+                is_read2 = is_r2 if f1_pair else (not is_r2)
+                a.flag = 0x1 | 0x2 | (0x10 if is_r2 else 0x20) | (0x80 if is_read2 else 0x40)
+                reads.append(a)
+        if is_tum:
+            add_sv_del(reads, "som600", 10000, 600, 16, 12)
+            # Single-molecule chimeric SA (R1 + R2 sharing the same QNAME) must collapse to 1 and not call
+            for r2f in (0x40, 0x80):
+                a = pysam.AlignedSegment(hdr)
+                a.query_name = "chim_single_mol"
+                a.reference_id = 0; a.reference_start = 29920
+                a.query_sequence = seq[29920:30001] + seq[30501:30570]
+                a.query_qualities = pysam.qualitystring_to_array("I" * 150)
+                a.mapping_quality = 60; a.cigar = [(0, 81), (4, 69)]
+                a.flag = 0x1 | r2f
+                a.set_tag("NM", 0); a.set_tag("AS", 81); a.set_tag("XS", 0)
+                a.set_tag("SA", "chrS,30502,+,81S69M,60,0;")
+                reads.append(a)
+        # Germline 450 bp DEL in both tumor and normal
+        add_sv_del(reads, "germ450", 20000, 450, 16, 12)
+        reads.sort(key=lambda x: x.reference_start)
+        with pysam.AlignmentFile(str(path), "wb", header=hdr) as out:
+            for r in reads:
+                out.write(r)
+        pysam.index(str(path))
+
+    nb = tmp_path / "n.bam"; tb0 = tmp_path / "t0.bam"; tb1 = tmp_path / "t1.bam"
+    mk_bam(nb, False, False); mk_bam(tb0, True, False); mk_bam(tb1, True, True)
+    sr0 = _core.scan_somatic_htslib(str(tb0), str(nb), str(fa), [("chrS", 0, L, 0)], 1)
+    sr1 = _core.scan_somatic_htslib(str(tb1), str(nb), str(fa), [("chrS", 0, L, 0)], 1)
+    for k in ("kappa_sub", "rep_snv_kappa", "kappa_ins", "kappa_del", "isize_median", "isize_sigma"):
+        assert sr0["channel"][k] == sr1["channel"][k], f"{k} changed under tumor LOH"
+    o1, o4 = tmp_path / "o1", tmp_path / "o4"
+    solvus.call_somatic(str(tb0), str(fa), str(o1), normal_bam=str(nb), region=f"chrS:1-{L}", threads=1)
+    solvus.call_somatic(str(tb0), str(fa), str(o4), normal_bam=str(nb), region=f"chrS:1-{L}", threads=4)
+    v1 = gzip.open(o1 / "somatic.vcf.gz", "rb").read()
+    assert v1 == gzip.open(o4 / "somatic.vcf.gz", "rb").read()
+    passes = [ln.split("\t") for ln in v1.decode().splitlines() if not ln.startswith("#") and ln.split("\t")[6] == "PASS"]
+    assert len(passes) == 1, passes
+    assert abs(int(passes[0][1]) - 10001) <= 10 and len(passes[0][3]) - len(passes[0][4]) == 600
+
+
+# --- Added in v0.3.0 (hierarchical CNV and clonal CCF) ---
+def test_v030_hierarchical_ploidy_jitter_null_and_k3_wgd():
+    rng = np.random.default_rng(2027)
+
+    # 1. Subclonal segment-level BAF jitter (+-0.015) at rho=0.67, psi=3.0 must not flip to psi~4.2
+    base_st = [(3, 0)] * 10 + [(2, 0)] * 12 + [(2, 1)] * 10 + [(2, 2)] * 8 + [(4, 0)] * 6 + [(1, 0)] * 4
+    nt_b = np.array([a + b for a, b in base_st], dtype=np.float64)
+    psi_t, rho_t = float(nt_b.mean()), 0.67
+    S = len(base_st)
+    lrr = np.log2(((1.0 - rho_t) * 2.0 + rho_t * nt_b) / ((1.0 - rho_t) * 2.0 + rho_t * psi_t)) + rng.normal(0.0, 0.03, S)
+    ss = np.repeat(np.arange(S, dtype=np.int32), 400)
+    dp = rng.poisson(40, ss.size).astype(np.int32)
+    jitter = rng.uniform(-0.015, 0.015, S)
+    alt = np.empty_like(dp)
+    for s, (a, b) in enumerate(base_st):
+        pm = float(np.clip(((1.0 - rho_t) + rho_t * a) / ((1.0 - rho_t) * 2.0 + rho_t * (a + b)) + jitter[s], 0.5, 0.995))
+        hap = rng.integers(0, 2, 400)
+        pv = np.where(hap == 0, pm, 1.0 - pm)
+        pv = rng.beta(pv * 220.0, (1.0 - pv) * 220.0)
+        alt[s * 400 : (s + 1) * 400] = rng.binomial(dp[s * 400 : (s + 1) * 400], pv)
+    rj = solvus.infer_cnv_ploidy(lrr, np.full(S, 1.0e6), ss, dp, alt)
+    assert abs(rj["ploidy"] - psi_t) < 0.25 and abs(rj["purity"] - rho_t) < 0.06 and rj["is_wgd"] is True
+
+    # 2. Single polymorphic segment in a 3-segment slice and 2 in 60 stay diploid null
+    sl3 = np.array([0.004, -0.50, -0.005])
+    sw3 = np.array([3.9e6, 0.2e6, 10.9e6])
+    ss3 = np.repeat(np.arange(3, dtype=np.int32), 200)
+    dp3 = rng.poisson(50, ss3.size).astype(np.int32)
+    ps3 = np.array([0.5, 0.70, 0.5])[ss3]
+    hap3 = rng.integers(0, 2, ss3.size)
+    alt3 = rng.binomial(dp3, np.where(hap3 == 0, ps3, 1.0 - ps3)).astype(np.int32)
+    r3 = solvus.infer_cnv_ploidy(sl3, sw3, ss3, dp3, alt3)
+    assert r3["purity"] == 0.0 and r3["ploidy"] == 2.0
+
+    sl60 = rng.normal(0.0, 0.01, 60)
+    sl60[5], sl60[25] = -0.50, 0.40
+    ss60 = np.repeat(np.arange(60, dtype=np.int32), 200)
+    dp60 = rng.poisson(50, ss60.size).astype(np.int32)
+    ps60 = np.full(60, 0.5)
+    ps60[5], ps60[25] = 0.65, 0.62
+    hap60 = rng.integers(0, 2, ss60.size)
+    alt60 = rng.binomial(dp60, np.where(hap60 == 0, ps60[ss60], 1.0 - ps60[ss60])).astype(np.int32)
+    r60 = solvus.infer_cnv_ploidy(sl60, np.full(60, 1.0e6), ss60, dp60, alt60)
+    assert r60["purity"] == 0.0 and r60["ploidy"] == 2.0
+
+    # 3. Correlated wave null (std=0.03, BB=250) stays diploid null
+    e = rng.normal(0.0, 1.0, 60)
+    xw = np.zeros(60)
+    for i in range(60):
+        xw[i] = (0.7 * xw[i - 1] if i > 0 else 0.0) + e[i]
+    xw = xw / float(np.std(xw)) * 0.03
+    altw = rng.binomial(dp60, rng.beta(125.0, 125.0, ss60.size)).astype(np.int32)
+    rw = ploidy_mod._infer_cnv_ploidy_impl(xw, np.full(60, 1.0e6), ss60, dp60, altw, seg_lrr_se=np.full(60, 0.005))
+    assert rw["purity"] == 0.0 and rw["ploidy"] == 2.0
+
+    # 4. Left-truncated 3-clone WGD (1.0, 0.55, 0.25) recovers K=3 without merging
+    nA = np.array([a for a, _ in base_st], dtype=np.int32)
+    nB = np.array([b for _, b in base_st], dtype=np.int32)
+    vs = rng.integers(0, S, 2400).astype(np.int32)
+    vdp = np.maximum(rng.poisson(70, 2400), 15).astype(np.int32)
+    cl = rng.choice(3, size=2400, p=[0.5, 0.3, 0.2])
+    cc = np.array([1.0, 0.55, 0.25])[cl]
+    mult = np.where((cl == 0) & (nA[vs] >= 2) & (rng.random(2400) < 0.45), nA[vs], 1)
+    denom = 0.65 * (nA[vs] + nB[vs]) + 0.70
+    valt = rng.binomial(vdp, np.clip(0.65 * mult * cc / denom, 1.0e-6, 0.999)).astype(np.int32)
+    keep = np.where(valt >= 2)[0][:1200]
+    sf = ploidy_mod._fit_snv_clones_bic(vs[keep], vdp[keep], valt[keep], nA, nB, 0.65, conc=0.0)
+    assert sf["n_clones"] == 3 and sf["converged"] is True
+    assert all(abs(a - b) < 0.08 for a, b in zip(sf["clone_ccfs"], [1.0, 0.55, 0.25]))
+
+    # 5. Deterministic 1t == 4t on infer_cnv_ploidy
+    rj4 = solvus.infer_cnv_ploidy(lrr, np.full(S, 1.0e6), ss, dp, alt, threads=4)
+    assert rj["purity"] == rj4["purity"] and rj["ploidy"] == rj4["ploidy"]
+    assert np.array_equal(rj["n_major"], rj4["n_major"]) and np.array_equal(rj["n_minor"], rj4["n_minor"])
+
+
+def test_v030_depth_preserving_null_and_shuffle_invariance():
+    """Mandatory depth-preserving/depth-rising nulls and row/column shuffle invariance."""
+    rng = np.random.default_rng(20261219)
+    n_ref, n_qry, n_ch, gpc = 60, 60, 10, 12
+    n_g = n_ch * gpc
+    gene_chr = np.array([f"chr{c + 1}" for c in range(n_ch) for _ in range(gpc)])
+    gene_pos = np.tile(np.arange(1, gpc + 1, dtype=np.int64) * 1_000_000, n_ch)
+    gene_share = rng.dirichlet(np.ones(n_g) * 2.0)
+    # 1) Depth-preserving Poisson null (cell total * gene share)
+    ref_tot = rng.integers(800, 3000, size=n_ref).astype(np.float64)
+    qry_tot = rng.integers(800, 3000, size=n_qry).astype(np.float64)
+    xr = rng.poisson(ref_tot[:, None] * gene_share[None, :]).astype(np.float64)
+    xq = rng.poisson(qry_tot[:, None] * gene_share[None, :]).astype(np.float64)
+    r_dp = solvus.call_sc_cnv(xq, xr, gene_chr, gene_pos)
+    assert len(r_dp["calls"]) == 0, f"False CNA on Poisson depth-preserving null: {r_dp['calls']}"
+
+    # 2) Rising-depth null: query has 3x higher depth + linear ramp across cells (no true CNAs)
+    ramp_q = np.linspace(1500.0, 9000.0, n_qry)
+    xq_hi = rng.poisson(ramp_q[:, None] * gene_share[None, :]).astype(np.float64)
+    r_hi = solvus.call_sc_cnv(xq_hi, xr, gene_chr, gene_pos)
+    assert len(r_hi["calls"]) == 0, f"False CNA on rising-depth null: {r_hi['calls']}"
+
+    # 3) call_sc_cnv cell-row & gene-column shuffle invariance (with a real 1-chr gain so scores are nontrivial)
+    xq_sig = xq.copy()
+    xq_sig[:30, :gpc] = rng.poisson(qry_tot[:30, None] * gene_share[None, :gpc] * 1.6)
+    base_sc = solvus.call_sc_cnv(xq_sig, xr, gene_chr, gene_pos)
+    pq = rng.permutation(n_qry)
+    pr = rng.permutation(n_ref)
+    pg = rng.permutation(n_g)
+    shuf_sc = solvus.call_sc_cnv(xq_sig[pq][:, pg], xr[pr][:, pg], gene_chr[pg], gene_pos[pg])
+    assert len(base_sc["calls"]) == len(shuf_sc["calls"])
+    b_map = {c["chrom"]: (c["type"], round(c["log2_fc"], 4)) for c in base_sc["calls"]}
+    s_map = {c["chrom"]: (c["type"], round(c["log2_fc"], 4)) for c in shuf_sc["calls"]}
+    assert b_map == s_map, f"scCNV shuffle mismatch: {b_map} vs {s_map}"
+
+    # 4) infer_cnv_ploidy segment-row, SNP-row, and SNV-row shuffle invariance
+    S = 16
+    states = [(2, 1)] * 6 + [(1, 0)] * 4 + [(1, 1)] * 6
+    rho = 0.55
+    psi = float(np.mean([a + b for a, b in states]))
+    seg_lrr = np.array([math.log2((rho * (a + b) + 2 * (1 - rho)) / (rho * psi + 2 * (1 - rho))) for a, b in states])
+    seg_w = np.linspace(0.8, 1.5, S)
+    s_seg = np.repeat(np.arange(S, dtype=np.int32), 40)
+    s_dp = rng.poisson(50, s_seg.size).astype(np.int32)
+    s_pm = np.array([(rho * states[i][0] + (1 - rho)) / (rho * sum(states[i]) + 2 * (1 - rho)) for i in s_seg])
+    s_alt = rng.binomial(s_dp, np.where(rng.random(s_seg.size) < 0.5, s_pm, 1.0 - s_pm)).astype(np.int32)
+    v_seg = rng.integers(0, S, size=120, dtype=np.int32)
+    v_dp = rng.poisson(60, v_seg.size).astype(np.int32)
+    v_f = np.array([rho * states[i][0] / (rho * sum(states[i]) + 2 * (1 - rho)) for i in v_seg])
+    v_alt = np.maximum(3, rng.binomial(v_dp, v_f)).astype(np.int32)
+    b_pl = solvus.infer_cnv_ploidy(seg_lrr, seg_w, s_seg, s_dp, s_alt, snv_seg=v_seg, snv_dp_t=v_dp, snv_alt_t=v_alt, threads=1)
+    ps = rng.permutation(S)
+    inv_ps = np.empty(S, dtype=np.int32)
+    inv_ps[ps] = np.arange(S, dtype=np.int32)
+    pk = rng.permutation(s_seg.size)
+    pv = rng.permutation(v_seg.size)
+    s_pl = solvus.infer_cnv_ploidy(
+        seg_lrr[ps], seg_w[ps], inv_ps[s_seg[pk]], s_dp[pk], s_alt[pk],
+        snv_seg=inv_ps[v_seg[pv]], snv_dp_t=v_dp[pv], snv_alt_t=v_alt[pv], threads=1,
+    )
+    assert abs(b_pl["purity"] - s_pl["purity"]) < 1e-6, f"purity shuffle drift: {b_pl['purity']} vs {s_pl['purity']}"
+    assert abs(b_pl["ploidy"] - s_pl["ploidy"]) < 1e-6, f"ploidy shuffle drift: {b_pl['ploidy']} vs {s_pl['ploidy']}"
+    assert b_pl["is_wgd"] == s_pl["is_wgd"] and b_pl["n_clones"] == s_pl["n_clones"]
+    assert np.array_equal(np.array(b_pl["n_major"])[ps], np.array(s_pl["n_major"]))
+    assert np.array_equal(np.array(b_pl["n_minor"])[ps], np.array(s_pl["n_minor"]))
+
+
+def test_v030_snv_conc_monotone_no_subclone_cliff():
+    """Continuous snv_conc prevents false subclones and genome doubling at conc = 90 across seeds 1..5."""
+    from scipy.stats import betabinom
+
+    n_segs = 36
+    n_maj = np.array([2] * 12 + [2] * 12 + [1] * 12, dtype=np.int32)
+    n_min = np.array([1] * 12 + [0] * 12 + [1] * 12, dtype=np.int32)
+    rho = 0.70
+    psi = float(np.mean(n_maj + n_min))
+    seg_lrr = np.array([math.log2((rho * (a + b) + 2.0 * (1.0 - rho)) / (rho * psi + 2.0 * (1.0 - rho))) for a, b in zip(n_maj, n_min)])
+    seg_w = np.ones(n_segs, dtype=np.float64)
+    conc_true = 90.0
+    s_seg = np.repeat(np.arange(n_segs, dtype=np.int32), 200)
+    s_pm = (rho * n_maj[s_seg] + (1.0 - rho)) / (rho * (n_maj[s_seg] + n_min[s_seg]) + 2.0 * (1.0 - rho))
+    for seed in (1, 2, 3, 4, 5):
+        rng = np.random.default_rng(seed)
+        s_dp = rng.poisson(150, size=s_seg.size).astype(np.int32)
+        s_p = np.where(rng.random(s_seg.size) < 0.5, s_pm, 1.0 - s_pm)
+        s_alt = betabinom.rvs(s_dp, s_p * conc_true, (1.0 - s_p) * conc_true, random_state=rng).astype(np.int32)
+        v_seg = rng.integers(0, n_segs, size=1000, dtype=np.int32)
+        v_dp = rng.poisson(150, size=1000).astype(np.int32)
+        v_f = (rho * n_maj[v_seg]) / (rho * (n_maj[v_seg] + n_min[v_seg]) + 2.0 * (1.0 - rho))
+        v_alt = betabinom.rvs(v_dp, v_f * conc_true, (1.0 - v_f) * conc_true, random_state=rng).astype(np.int32)
+        res = solvus.infer_cnv_ploidy(seg_lrr, seg_w, s_seg, s_dp, s_alt, snv_seg=v_seg, snv_dp_t=v_dp, snv_alt_t=v_alt, threads=4)
+        assert res["n_clones"] == 1, f"seed={seed}: expected K=1, got {res['n_clones']} ({res['clone_ccfs']})"
+        assert abs(res["ploidy"] - psi) < 0.05, f"seed={seed}: expected ploidy {psi:.3f}, got {res['ploidy']:.3f}"
+        assert abs(res["purity"] - rho) < 0.03, f"seed={seed}: expected purity {rho:.2f}, got {res['purity']:.3f}"

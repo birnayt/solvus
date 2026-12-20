@@ -405,14 +405,16 @@ def test_normal_qual_star_veto_concordant_overlapping_mates(tmp_path: Path):
     # Under all_no_qual semantics, all 6 mixed pairs collapse to no_qual=0, bq=0 and are excluded deterministically,
     # leaving ndp=10, nad=0, PASS (whereas Q255 or R1-first tie-break leaks nad=6 and suppresses the call).
     q0_str = "!" * 100
-    for i in range(10):
+    # 16 ref pairs so 0.5^16 clears H_ghet under the v0.3.0 Jeffreys prior (6/38 < 30% in Pass 1).
+    for i in range(16):
         add_pair(n_reads, f"n_m_ref_{i}", 6440, 6460, 6500, None, None, None)
     for i in range(3):
         add_pair(n_reads, f"n_m_mix_a_{i}", 6440, 6460, 6500, "C", q0_str, None)
         add_pair(n_reads, f"n_m_mix_b_{i}", 6440, 6460, 6500, "C", None, q0_str)
 
     # Normal at 8000: 10 pure QUAL='*' concordant ref mate pairs (positive control: ndp=10, nad=0, PASS)
-    for i in range(10):
+    # 16 ref pairs so 0.5^16 clears H_ghet under the v0.3.0 Jeffreys prior.
+    for i in range(16):
         add_pair(n_reads, f"n_s_ref_{i}", 7940, 7960, 8000, None, None, None)
 
     tb, nb = tmp_path / "t.bam", tmp_path / "n.bam"
@@ -430,14 +432,14 @@ def test_normal_qual_star_veto_concordant_overlapping_mates(tmp_path: Path):
     assert 6501 in by_pos, f"Expected 6501 PASS with mixed real-Q0+QUAL='*' pairs excluded; got {by_pos}"
     mix = by_pos[6501]
     assert mix[IDX_REF] == "T" and mix[IDX_ALT] == "C"
-    assert mix[IDX_NDP] == 10, f"Expected 10 pure QUAL='*' ref pairs (6 mixed excluded), got {mix[IDX_NDP]}"
+    assert mix[IDX_NDP] == 16, f"Expected 16 pure QUAL='*' ref pairs (6 mixed excluded), got {mix[IDX_NDP]}"
     assert mix[IDX_NAD] == 0, f"Expected 0 mixed alt pairs counted, got {mix[IDX_NAD]}"
     assert mix[IDX_FLT] == "PASS"
 
     assert 8001 in by_pos
     som = by_pos[8001]
     assert som[IDX_REF] == "C" and som[IDX_ALT] == "T"
-    assert som[IDX_NDP] == 10 and som[IDX_NAD] == 0
+    assert som[IDX_NDP] == 16 and som[IDX_NAD] == 0
     assert som[IDX_FLT] == "PASS"
 
 
@@ -520,7 +522,8 @@ def test_normal_qual_star_veto_umi_families_and_mixed_no_qual_determinism(tmp_pa
         # Each mixed family has 1 real BQ=0 read + 1 QUAL='*' read sharing MI, QNAME, is_r2, and allele
         # so sort falls through and tie-break order directly governs res.no_qual unless broken deterministically.
         # Pass 1 sees 6/(20+6) = 23.1% < 30%, so locus enters Pass 2 make_sscs.
-        for fi in range(10):
+        # 16 ref UMI families so 0.5^16 clears H_ghet under the v0.3.0 Jeffreys prior (6/38 < 30% in Pass 1).
+        for fi in range(16):
             for ri in range(2):
                 st = 6500 - 50
                 ar = pysam.AlignedSegment(hdr)
@@ -568,7 +571,8 @@ def test_normal_qual_star_veto_umi_families_and_mixed_no_qual_determinism(tmp_pa
                 n_reads.extend([r_star, r_q0])
 
         # Normal at 8000: 10 pure QUAL='*' ref UMI families
-        for fi in range(10):
+        # 16 ref UMI families so 0.5^16 clears H_ghet under the v0.3.0 Jeffreys prior.
+        for fi in range(16):
             for ri in range(2):
                 st = 8000 - 50
                 ar = pysam.AlignedSegment(hdr)
@@ -635,7 +639,7 @@ def test_normal_qual_star_veto_umi_families_and_mixed_no_qual_determinism(tmp_pa
     assert 6501 in by_pos, f"Expected 6501 PASS with mixed real-Q0+QUAL='*' UMI families excluded; got {by_pos}"
     mix = by_pos[6501]
     assert mix[IDX_REF] == "T" and mix[IDX_ALT] == "C"
-    assert mix[IDX_NDP] == 10, f"Expected 10 pure QUAL='*' ref UMI families (6 mixed excluded), got {mix[IDX_NDP]}"
+    assert mix[IDX_NDP] == 16, f"Expected 16 pure QUAL='*' ref UMI families (6 mixed excluded), got {mix[IDX_NDP]}"
     assert mix[IDX_NAD] == 0, f"Expected 0 mixed alt UMI families counted, got {mix[IDX_NAD]}"
     assert mix[IDX_F1R2] == 14 and mix[IDX_F2R1] == 10
     assert mix[IDX_FWD] == 14 and mix[IDX_REV] == 10
@@ -643,7 +647,7 @@ def test_normal_qual_star_veto_umi_families_and_mixed_no_qual_determinism(tmp_pa
 
     assert 8001 in by_pos
     som = by_pos[8001]
-    assert som[IDX_NDP] == 10 and som[IDX_NAD] == 0
+    assert som[IDX_NDP] == 16 and som[IDX_NAD] == 0
     assert som[IDX_FLT] == "PASS"
 
 

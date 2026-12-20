@@ -36,6 +36,10 @@ constexpr int kMaxIndelLen = 250;
 constexpr int kMinClipLen = 15;
 constexpr int kMinClipIndelLen = 15;
 constexpr int kClipSeedLen = 16;
+// Maximum structural deletion length discovered via supplementary (SA) split alignments and discordant pairs.
+constexpr int kMaxSvDelLen = 2000;
+// Minimum unique non-overlapping query bases required on each side of a split-read deletion junction.
+constexpr int kMinSvQueryUnique = 10;
 
 inline int realign_band_half(int idiff) noexcept {
     if (idiff <= 20) return std::clamp(idiff + 6, 10, 64);
