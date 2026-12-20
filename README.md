@@ -2,6 +2,9 @@
 
 **SOLVUS** is an open-source, zero-tuning-knob caller for joint somatic SNVs, indels, and structural deletions (up to 2,000 bp), allele-specific copy number, tumor purity and ploidy, whole-genome doubling (WGD), clonal cancer cell fraction (CCF), duplex ctDNA, and single-cell CNV.
 
+
+> **Known issues (0.3.0):** Comparing two normal samples can be reported as a tumor when paired in reverse order (on chr22, purity 0.010, ploidy 2.84, and a whole-genome doubling call instead of 0 and 2.0; on full chr20, purity 0.161; synthetic BAF-jitter nulls also split). The v0.3.0 table tested only one orientation per pair. Fix in progress (Issue #6).
+
 One compiled C++20/Python engine covers paired tumor/normal WGS, FFPE DNA, low-purity mixtures, duplex ctDNA, and single-cell counts. It exposes no user-facing statistical cutoffs or mode switches; key constants and sensitivity sweeps are documented in [METHOD.md](METHOD.md) and [C3_CONSTANT_AUDIT.md](C3_CONSTANT_AUDIT.md).
 
 ![Somatic SNV, indel, null-calibration, trap, large-indel, and ctDNA benchmarks](figures/fig1_somatic_benchmarks.png)
