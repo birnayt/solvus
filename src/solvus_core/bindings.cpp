@@ -160,6 +160,7 @@ py::dict channel_to_dict(const solvus::ChannelModel& ch) {
     d["vaf_beta"] = ch.vaf_beta;
     d["has_umi"] = ch.has_umi;
     d["duplex_detected"] = ch.duplex_detected;
+    d["tumor_no_qual"] = ch.tumor_no_qual;
     d["cal_dup_pairs"] = ch.cal_dup_pairs;
     d["cal_ss_mols"] = ch.cal_ss_mols;
     d["end_err_mult"] = std::vector<double>(ch.end_err_mult.begin(), ch.end_err_mult.end());

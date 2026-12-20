@@ -357,6 +357,7 @@ struct ChannelModel {
 
     bool has_umi = false;
     bool duplex_detected = false;
+    bool tumor_no_qual = false;
     uint64_t cal_dup_pairs = 0;
     uint64_t cal_ss_mols = 0;
     uint64_t cal_disc_pairs = 0;

@@ -4,6 +4,7 @@ from __future__ import annotations
 import gzip
 import math
 import os
+import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -669,6 +670,13 @@ def call_somatic(
     tot_cn = np.full(n_segs, 2, dtype=np.int32)
     seg_ccf = np.zeros(n_segs, dtype=np.float64)
     warnings: list[str] = list(fallback_warnings)
+    if ch_info.get("tumor_no_qual", False):
+        no_qual_msg = (
+            "All sampled tumor reads lack base qualities (QUAL='*'); "
+            "bases are scored at BQ 0 and somatic calls will be suppressed."
+        )
+        warnings.append(no_qual_msg)
+        print(f"[solvus] warning: {no_qual_msg}", file=sys.stderr)
     cnv_converged = True
     cnv_cap_hit = False
 
