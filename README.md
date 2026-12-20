@@ -6,6 +6,11 @@ One compiled C++20/Python engine covers paired tumor/normal WGS, FFPE DNA, low-p
 
 ![Somatic SNV, indel, null-calibration, trap, large-indel, and ctDNA benchmarks](figures/fig1_somatic_benchmarks.png)
 
+## Known issues (0.4.0)
+
+- **Tumor-only mode (`--normal` omitted) is not reliable — use a matched normal:** SOLVUS runs when `--normal` is omitted (or `normal_bam=None`), but on SEQC2 `chr20:30-40 Mb` (10 Mb, 180 truth somatic SNVs and 3 truth somatic indels in high-confidence regions), it calls **25 true and 103 false SNVs** (precision 0.195, recall 0.139, **F1 0.162**; 24/103, F1 0.156 under the repository scorer), compared with **162 true and 4 false SNVs** (precision 0.976, recall 0.900, **F1 0.936**) with the matched normal.
+- **Tumor-only indels & germline VCF:** On the same slice, tumor-only finds **0 of 3** true indels with 25 false calls (0/28 all-size indels under the repository scorer; vs. 2 true and 2 false, F1 0.571, paired). Supplying the matched normal's called germline VCF (`--germline-vcf`) without the normal BAM removes 62 of 103 false SNVs (60.2%, leaving 41; indels 25 → 16) but adds no true calls (25 true SNVs, F1 0.203). Use a matched normal in 0.4.0; tumor-only calling is planned for 0.5.0.
+
 ## Key capabilities
 
 - **Unified 16-hypothesis locus caller:** Scores SNVs and indels symmetrically under a shared-overdispersion null, exact Binomial shared-artifact model, germline het/hom, orientation damage (FFPE/8-oxoG), strand, read-end, soft-clip, quality, mismatch, multi-allelic, and duplex-discordance hypotheses.
@@ -189,7 +194,7 @@ Measured on the 10 Mb dev chr20 slice (50x) on a 32-vCPU host using fresh-proces
 - **Runtime & memory vs. earlier releases:** The tiled streaming engine runs 1-thread chr20 10 Mb in 11.04 s (faster than v0.3.1's 26.32 s and v0.2.0's 17.49 s) and 37.8x to 114.0x faster than Mutect2 across 19 matched 4-thread SEQC2 slices. Peak RSS (`VmHWM`) drops 8.1 to 608.8 MB on 7 of 8 benchmarks; only 2000x duplex ctDNA rises slightly (214.0 to 232.8 MB).
 - **Flat uniform-LRR structureless null & Hs578T recall:** Under unmodelled flat Uniform segment LRR with Binomial(0.5) BAF across 160 to 640 segments (120 runs), SOLVUS 0.4.0 emits 16/120 false 1 to 2% purity calls (improved from 23/120 in v0.3.1; Gaussian LRR gives 0/140). On the 200x Hs578T chr16 slice (55 HC SNVs), SNV F1 is 0.783 (precision 0.973, recall 0.655) vs. Mutect2 0.871 and LoFreq 0.944.
 - **Repeat-bin dispersion variability & SV scope:** Unlike `kappa_sub`, the 10 newly fitted repeat-bin dispersions are pooled (not chunk-IRLS) and vary across disjoint 10 Mb windows of the same normal (2.2x to 334x). `rep_snv_kappa[3]` stays fixed at 15.0. Exact deletion calling stops at 2,000 bp; large insertions, inversions, duplications, and translocations are out of scope.
-- **Low normal depth & tumor-only mode:** On small callable regions where `pi_som` approaches its 3e-7 floor, clean somatic SNVs with only 10 normal reads can be labeled `GERMLINE` (16 clear `H_ghet`). Without a matched normal, dispersion defaults to 2500 and clonal variants near 0.50 or 1.00 VAF are suppressed.
+- **Low normal depth & tumor-only mode:** On small callable regions where `pi_som` approaches its 3e-7 floor, clean somatic SNVs with only 10 normal reads can be labeled `GERMLINE` (16 clear `H_ghet`). Without a matched normal, dispersion defaults to 2500 and clonal variants near 0.50 or 1.00 VAF are suppressed — tumor-only mode is not reliable in 0.4.0 (see Known issues above; use a matched normal).
 - **Fallback and scope:** Building without `htslib` falls back with a warning to an SNV-only `pysam` scanner. SOLVUS is CPU-only research software and not for clinical use.
 
 ## License and citation
