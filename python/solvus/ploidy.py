@@ -41,6 +41,7 @@ _SIGMA_P_HI_MULT = 2.0  # Data-driven upper-bound multiplier on sample BAF H0 pr
 _SIGMA_P_LOG_STEP = math.log(0.5 * (1.0 + math.sqrt(5.0)))  # Golden-ratio log spacing (~1.618x) across [s_floor, s_hi]
 _SIGMA_SEG_GRID = np.concatenate([[0.0], np.geomspace(0.002, 0.35, 36)])  # Shared 37-point LRR excess-SD grid (H0 and H1)
 _LRR_SIG_SEG_GRID = _SIGMA_SEG_GRID
+_PROFILE_SEG_CHUNK = 64  # Segment chunk cap for _profile_sigma_seg_alphas (was 256)
 _LRR_BOX_ALPHAS = (0.0, 2.5, 5.0, 10.0, 25.0)  # Dimensionless boxcar-to-t4 width ratios spanning t4 -> Beta(2,2) -> Uniform
 _LRR_BOX_LOG_W = (
     math.log(0.5),
@@ -454,7 +455,19 @@ class _StatePriorTable:
         self.sa = sa
         self.sb = sb
         self.ct = (sa + sb).astype(np.float64)
+        self.ct.setflags(write=False)
         self.is_even = (sa % 2 == 0) & (sb % 2 == 0)
+        uniq_ct, ct_inv = np.unique(self.ct, return_inverse=True)
+        uniq_ct.setflags(write=False)
+        ct_inv.setflags(write=False)
+        ct_groups = []
+        for gi in range(uniq_ct.size):
+            g = np.flatnonzero(ct_inv == gi)
+            g.setflags(write=False)
+            ct_groups.append(g)
+        self.uniq_ct = uniq_ct
+        self.ct_inv = ct_inv
+        self.ct_groups: tuple[np.ndarray, ...] = tuple(ct_groups)
         self.is_homdel = (sa == 0) & (sb == 0)
         self.log_fact_ct = gammaln(self.ct + 1.0)
         self.log_part_ct = np.log((sa + sb) // 2 + 1.0)
@@ -664,21 +677,35 @@ def _profile_sigma_seg_alphas(
     priors: _StatePriorTable, rho: float, psi: float, sig_grid: np.ndarray,
     ll_baf_out: np.ndarray, alphas: tuple[float, ...] = _LRR_BOX_ALPHAS,
 ) -> tuple[list[float], list[float]]:
-    """Vectorized profile maximization of sigma_seg for each boxcar-t4 shape alpha in alphas."""
+    """Vectorized profile maximization of sigma_seg for each boxcar-t4 shape alpha in alphas.
+
+    Collapses states sharing identical total copy number (ct) before evaluating LRR densities
+    over 64-segment C-contiguous chunks, keeping the profile objective exact while lowering
+    compute and peak temporary memory.
+    """
     dg = max(rho * psi + 2.0 * (1.0 - rho), 1.0e-3)
-    ds = np.maximum(rho * priors.ct + 2.0 * (1.0 - rho), 1.0e-3)
-    mu = np.log2(ds / dg)
+    ds_u = np.maximum(rho * priors.uniq_ct + 2.0 * (1.0 - rho), 1.0e-3)
+    mu_u = np.log2(ds_u / dg)
+    ds = ds_u[priors.ct_inv]
     p_maj = np.clip((rho * priors.sa + (1.0 - rho)) / ds, float(p_grid[0]), float(p_grid[-1]))
     ll_b = _interp_baf_rows(baf_conv, p_grid, p_maj)  # (S, K)
     has_2x = psi > 2.0 + 1.0e-6
     lp0 = priors.log_prior_0x(psi)
     lp2p = priors.log_prior_2x(psi) if has_2x else None
     lp2m = priors.log_prior_2x_post(psi) if has_2x else None
-    d = lrr[:, None] - mu[None, :]  # (S, K)
-    sig = np.sqrt(se[None, :] ** 2 + sig_grid[:, None] ** 2 + _SIGMA_LRR_FLOOR ** 2)  # (M, S)
-    sig_out = np.maximum(_OUTLIER_SIGMA_FLOOR, 3.0 * sig)
-    lo_all = _LOG_OUTLIER + _OUTLIER_T_C - np.log(sig_out) - 0.5 * (_OUTLIER_T_DF + 1.0) * np.log1p((lrr[None, :] ** 2) / (_OUTLIER_T_DF * sig_out * sig_out)) + ll_baf_out[None, :]
     n_s = lrr.size
+    n_m = sig_grid.size
+    n_u = priors.uniq_ct.size
+    d_u = lrr[:, None] - mu_u[None, :]  # (S, U)
+    sig = np.sqrt(se[:, None] ** 2 + sig_grid[None, :] ** 2 + _SIGMA_LRR_FLOOR ** 2)  # (S, M)
+    sig_out = np.maximum(_OUTLIER_SIGMA_FLOOR, 3.0 * sig)
+    lo_all = (
+        _LOG_OUTLIER
+        + _OUTLIER_T_C
+        - np.log(sig_out)
+        - 0.5 * (_OUTLIER_T_DF + 1.0) * np.log1p((lrr[:, None] ** 2) / (_OUTLIER_T_DF * sig_out * sig_out))
+        + ll_baf_out[:, None]
+    )
     best_lls: list[float] = []
     best_sigs: list[float] = []
     b0_s = ll_b + lp0[None, :]
@@ -693,40 +720,65 @@ def _profile_sigma_seg_alphas(
         eb2m_s = np.exp(np.clip(b2m_s - mb2m_s[:, None], -700.0, 0.0))
         eb_s = np.stack([eb0_s, eb2p_s, eb2m_s], axis=2)  # (S, K, 3)
         mb_s = np.stack([mb0_s, mb2p_s, mb2m_s], axis=1)  # (S, 3)
+        del eb2p_s, eb2m_s
     else:
         eb_s = eb0_s[:, :, None]
         mb_s = mb0_s[:, None]
-    d2_s = d * d
-    inv_df_sig2 = 1.0 / (_LRR_T_DF * sig * sig)
-    base_sig = _LOG_INLIER + _STUDENT_T_C - np.log(sig)  # (M, S)
-    for al in alphas:
-        if al <= 1.0e-9:
-            t_all = np.zeros((sig_grid.size, eb_s.shape[2]), dtype=np.float64)
-            for s0 in range(0, n_s, 256):
-                s1 = min(n_s, s0 + 256)
-                u = 1.0 + d2_s[s0:s1, None, :] * inv_df_sig2[:, s0:s1].T[:, :, None]  # (chunk, M, K)
-                el = 1.0 / (u * u * np.sqrt(u))
-                s_prod = np.matmul(el, eb_s[s0:s1])  # (chunk, M, C)
-                in_ll = base_sig[:, s0:s1].T[:, :, None] + mb_s[s0:s1, None, :] + np.log(np.maximum(s_prod, 1.0e-300))
-                t_all += np.sum(np.logaddexp(in_ll, lo_all[:, s0:s1].T[:, :, None]), axis=0)
-            if has_2x:
-                tot = np.logaddexp(_LOG_W0X + t_all[:, 0], np.logaddexp(_LOG_W2X_PURE + t_all[:, 1], _LOG_W2X_POST + t_all[:, 2]))
-            else:
-                tot = _LOG_W0X + t_all[:, 0]
+    del eb0_s
+    n_c = eb_s.shape[2]
+    eb_g = np.empty((n_s, n_u, n_c), dtype=np.float64)
+    for gi, idx in enumerate(priors.ct_groups):
+        if idx.size == 1:
+            eb_g[:, gi, :] = eb_s[:, idx[0], :]
         else:
-            t_all = np.zeros((sig_grid.size, eb_s.shape[2]), dtype=np.float64)
-            for s0 in range(0, n_s, 256):
-                s1 = min(n_s, s0 + 256)
-                ll_l = _box_t4_logpdf(d[s0:s1, None, :], sig[:, s0:s1].T[:, :, None], al)  # (chunk, M, K)
+            eb_g[:, gi, :] = np.sum(eb_s[:, idx, :], axis=1)
+    del eb_s
+
+    need_t = n_s > 0 and any(al <= 1.0e-9 for al in alphas)
+    d2_u: np.ndarray | None = None
+    inv_df_sig2: np.ndarray | None = None
+    base_sig: np.ndarray | None = None
+    u_buf: np.ndarray | None = None
+    el_buf: np.ndarray | None = None
+    if need_t:
+        d2_u = d_u * d_u
+        inv_df_sig2 = 1.0 / (_LRR_T_DF * sig * sig)
+        base_sig = _LOG_INLIER + _STUDENT_T_C - np.log(sig)  # (S, M)
+        sc_max = min(_PROFILE_SEG_CHUNK, n_s)
+        u_buf = np.empty((sc_max, n_m, n_u), dtype=np.float64)
+        el_buf = np.empty((sc_max, n_m, n_u), dtype=np.float64)
+
+    for al in alphas:
+        t_all = np.zeros((n_m, n_c), dtype=np.float64)
+        if al <= 1.0e-9 and d2_u is not None and inv_df_sig2 is not None and base_sig is not None and u_buf is not None and el_buf is not None:
+            for s0 in range(0, n_s, _PROFILE_SEG_CHUNK):
+                s1 = min(n_s, s0 + _PROFILE_SEG_CHUNK)
+                sc = s1 - s0
+                # Exact df=4 identity: (1 + x)^(-5/2) = inv_u^2 * sqrt(inv_u); overflow-safe after reciprocal (0 <= inv_u <= 1).
+                inv_u = u_buf[:sc]
+                el = el_buf[:sc]
+                np.multiply(d2_u[s0:s1, None, :], inv_df_sig2[s0:s1, :, None], out=inv_u)
+                inv_u += 1.0
+                np.reciprocal(inv_u, out=inv_u)
+                np.sqrt(inv_u, out=el)
+                inv_u *= inv_u
+                inv_u *= el
+                s_prod = np.matmul(inv_u, eb_g[s0:s1])  # (sc, M, C)
+                in_ll = base_sig[s0:s1, :, None] + mb_s[s0:s1, None, :] + np.log(np.maximum(s_prod, 1.0e-300))
+                t_all += np.sum(np.logaddexp(in_ll, lo_all[s0:s1, :, None]), axis=0)
+        else:
+            for s0 in range(0, n_s, _PROFILE_SEG_CHUNK):
+                s1 = min(n_s, s0 + _PROFILE_SEG_CHUNK)
+                ll_l = _box_t4_logpdf(d_u[s0:s1, None, :], sig[s0:s1, :, None], al)  # (sc, M, U)
                 ml = np.max(ll_l, axis=2)
                 el = np.exp(np.clip(ll_l - ml[:, :, None], -700.0, 0.0))
-                s_prod = np.matmul(el, eb_s[s0:s1])  # (chunk, M, C)
+                s_prod = np.matmul(el, eb_g[s0:s1])  # (sc, M, C)
                 in_ll = _LOG_INLIER + ml[:, :, None] + mb_s[s0:s1, None, :] + np.log(np.maximum(s_prod, 1.0e-300))
-                t_all += np.sum(np.logaddexp(in_ll, lo_all[:, s0:s1].T[:, :, None]), axis=0)
-            if has_2x:
-                tot = np.logaddexp(_LOG_W0X + t_all[:, 0], np.logaddexp(_LOG_W2X_PURE + t_all[:, 1], _LOG_W2X_POST + t_all[:, 2]))
-            else:
-                tot = _LOG_W0X + t_all[:, 0]
+                t_all += np.sum(np.logaddexp(in_ll, lo_all[s0:s1, :, None]), axis=0)
+        if has_2x:
+            tot = np.logaddexp(_LOG_W0X + t_all[:, 0], np.logaddexp(_LOG_W2X_PURE + t_all[:, 1], _LOG_W2X_POST + t_all[:, 2]))
+        else:
+            tot = _LOG_W0X + t_all[:, 0]
         bi = int(np.argmax(tot))
         best_lls.append(float(tot[bi]))
         best_sigs.append(float(sig_grid[bi]))
