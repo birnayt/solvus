@@ -18,7 +18,8 @@ except ImportError:  # pragma: no cover
 
 # Canonical hierarchical CNV/ploidy constants (all dimensionless, continuous, and self-normalizing)
 _MAX_TOTAL_CN = 8
-_LRR_T_DF = 4.0  # Student-t degrees of freedom for segment-level LRR residuals
+_LRR_T_DF = 4.0
+assert _LRR_T_DF == 4.0  # Exact df=4 required by _box_t4_logpdf analytical closed form  # Student-t degrees of freedom for segment-level LRR residuals
 _OUTLIER_T_DF = 3.0  # Broad heavy-tailed LRR outlier component (shared under H0 and H1)
 _OUTLIER_SIGMA_FLOOR = 0.35  # Minimum log2-ratio scale for the shared outlier/polymorphic component
 _OUTLIER_FRAC = 0.02  # Prior fraction of polymorphic/paralogous outlier segments (shared under H0 and H1)
@@ -63,6 +64,18 @@ _LOG_W0X = -math.log(3.0)  # Uninformative equal prior over {0x undoubled, 2x pu
 _LOG_W2X_PURE = -math.log(3.0)
 _LOG_W2X_POST = -math.log(3.0)
 _LOG_W2X = math.log(2.0 / 3.0)
+_LOG_HALF = -math.log(2.0)  # Exact equal prior when 2 classes are active at psi in (2.0, 2*_PSI_GRID_MIN]
+
+
+def _class_log_weights(psi: float, has_2x: bool | None = None) -> tuple[float, float, float]:
+    """Exact per-ploidy normalized log-weights over active CN classes so sum_c P(c | psi) == 1."""
+    if has_2x is None:
+        has_2x = psi > 2.0 + 1.0e-6
+    if not has_2x:
+        return 0.0, -1.0e30, -1.0e30
+    if psi < 2.0 * _PSI_GRID_MIN - 1.0e-9:
+        return _LOG_HALF, -1.0e30, _LOG_HALF
+    return _LOG_W0X, _LOG_W2X_PURE, _LOG_W2X_POST
 
 
 def _logsumexp(a: np.ndarray, axis: int = -1, keepdims: bool = False) -> np.ndarray:
@@ -584,11 +597,12 @@ def _eval_marginal_cn_pre(
     p_maj = np.clip((rho * priors.sa + (1.0 - rho)) / ds, float(p_grid[0]), float(p_grid[-1]))
     ll_emit = _box_t4_logpdf(lrr[:, None] - mu[None, :], sig[:, None], alpha) + _interp_baf_rows(baf_conv, p_grid, p_maj)
     tot0 = float(np.sum(np.logaddexp(_LOG_INLIER + _logsumexp(lp0[None, :] + ll_emit, axis=1), lo_c)))
+    lw0, lw2p, lw2m = _class_log_weights(psi)
     if lp2p is not None and lp2m is not None:
         tot2p = float(np.sum(np.logaddexp(_LOG_INLIER + _logsumexp(lp2p[None, :] + ll_emit, axis=1), lo_c)))
         tot2m = float(np.sum(np.logaddexp(_LOG_INLIER + _logsumexp(lp2m[None, :] + ll_emit, axis=1), lo_c)))
-        return float(np.logaddexp(_LOG_W0X + tot0, np.logaddexp(_LOG_W2X_PURE + tot2p, _LOG_W2X_POST + tot2m)))
-    return _LOG_W0X + tot0
+        return float(np.logaddexp(lw0 + tot0, np.logaddexp(lw2p + tot2p, lw2m + tot2m)))
+    return lw0 + tot0
 
 
 def _eval_marginal_cn(
@@ -621,8 +635,9 @@ def _eval_marginal_cn(
         comp2m = lp2m[None, :] + ll_emit
         tot2p = float(np.sum(np.logaddexp(_LOG_INLIER + _logsumexp(comp2p, axis=1), lo_c)))
         tot2m = float(np.sum(np.logaddexp(_LOG_INLIER + _logsumexp(comp2m, axis=1), lo_c)))
-        tot = float(np.logaddexp(_LOG_W0X + tot0, np.logaddexp(_LOG_W2X_PURE + tot2p, _LOG_W2X_POST + tot2m)))
-        w0_v, w2p_v, w2m_v = _LOG_W0X + tot0, _LOG_W2X_PURE + tot2p, _LOG_W2X_POST + tot2m
+        lw0, lw2p, lw2m = _class_log_weights(psi, True)
+        tot = float(np.logaddexp(lw0 + tot0, np.logaddexp(lw2p + tot2p, lw2m + tot2m)))
+        w0_v, w2p_v, w2m_v = lw0 + tot0, lw2p + tot2p, lw2m + tot2m
         if w2p_v >= w0_v and w2p_v >= w2m_v:
             best_lp, best_comp = lp2p, comp2p
         elif w2m_v >= w0_v:
@@ -630,7 +645,8 @@ def _eval_marginal_cn(
         else:
             best_lp, best_comp = lp0, comp0
     else:
-        tot = _LOG_W0X + tot0
+        lw0, _, _ = _class_log_weights(psi, False)
+        tot = lw0 + tot0
         best_lp, best_comp = lp0, comp0
     return tot, best_comp, best_lp
 
@@ -660,12 +676,13 @@ def _best_sigma_p(
     for sp_c in sp_cands:
         ll_b = _interp_baf_rows(baf_convs[sp_c], p_grid, p_maj)
         tot0 = float(np.sum(np.logaddexp(_LOG_INLIER + _logsumexp(lp0 + ll_b, axis=1), lo_c)))
+        lw0, lw2p, lw2m = _class_log_weights(psi, has_2x and lp2p is not None and lp2m is not None)
         if has_2x and lp2p is not None and lp2m is not None:
             tot2p = float(np.sum(np.logaddexp(_LOG_INLIER + _logsumexp(lp2p + ll_b, axis=1), lo_c)))
             tot2m = float(np.sum(np.logaddexp(_LOG_INLIER + _logsumexp(lp2m + ll_b, axis=1), lo_c)))
-            v = float(np.logaddexp(_LOG_W0X + tot0, np.logaddexp(_LOG_W2X_PURE + tot2p, _LOG_W2X_POST + tot2m)))
+            v = float(np.logaddexp(lw0 + tot0, np.logaddexp(lw2p + tot2p, lw2m + tot2m)))
         else:
-            v = _LOG_W0X + tot0
+            v = lw0 + tot0
         if v > best_v:
             best_v = v
             best_sp = sp_c
@@ -775,10 +792,11 @@ def _profile_sigma_seg_alphas(
                 s_prod = np.matmul(el, eb_g[s0:s1])  # (sc, M, C)
                 in_ll = _LOG_INLIER + ml[:, :, None] + mb_s[s0:s1, None, :] + np.log(np.maximum(s_prod, 1.0e-300))
                 t_all += np.sum(np.logaddexp(in_ll, lo_all[s0:s1, :, None]), axis=0)
+        lw0, lw2p, lw2m = _class_log_weights(psi, has_2x)
         if has_2x:
-            tot = np.logaddexp(_LOG_W0X + t_all[:, 0], np.logaddexp(_LOG_W2X_PURE + t_all[:, 1], _LOG_W2X_POST + t_all[:, 2]))
+            tot = np.logaddexp(lw0 + t_all[:, 0], np.logaddexp(lw2p + t_all[:, 1], lw2m + t_all[:, 2]))
         else:
-            tot = _LOG_W0X + t_all[:, 0]
+            tot = lw0 + t_all[:, 0]
         bi = int(np.argmax(tot))
         best_lls.append(float(tot[bi]))
         best_sigs.append(float(sig_grid[bi]))
@@ -909,9 +927,10 @@ def _best_delta_lrr(
                 in2m = _logsumexp(emit + lp2m[None, None, :], axis=2)
                 t2p += np.sum(np.logaddexp(_LOG_INLIER + in2p, lo_c), axis=1)
                 t2m += np.sum(np.logaddexp(_LOG_INLIER + in2m, lo_c), axis=1)
+        lw0, lw2p, lw2m = _class_log_weights(psi, has_2x)
         if has_2x:
-            return np.logaddexp(_LOG_W0X + t0, np.logaddexp(_LOG_W2X_PURE + t2p, _LOG_W2X_POST + t2m)) - 0.5 * (dgrid / sd) ** 2
-        return (_LOG_W0X + t0) - 0.5 * (dgrid / sd) ** 2
+            return np.logaddexp(lw0 + t0, np.logaddexp(lw2p + t2p, lw2m + t2m)) - 0.5 * (dgrid / sd) ** 2
+        return (lw0 + t0) - 0.5 * (dgrid / sd) ** 2
 
     span = max(0.16, 2.5 * sd) if wide else 0.04
     n_pts = 17 if wide else 9
@@ -1036,9 +1055,11 @@ def _coarse_marginal_grid(
                     t0 = t_all[:, :n_sp]
                     t2p = t_all[:, n_sp:2 * n_sp]
                     t2m = t_all[:, 2 * n_sp:]
-                    tot = np.logaddexp(_LOG_W0X + t0, np.logaddexp(_LOG_W2X_PURE + t2p, _LOG_W2X_POST + t2m)) + pd + log_w_t4
+                    lw0, lw2p, lw2m = _class_log_weights(float(psi_grid[ip]), True)
+                    tot = np.logaddexp(lw0 + t0, np.logaddexp(lw2p + t2p, lw2m + t2m)) + pd + log_w_t4
                 else:
-                    tot = _LOG_W0X + t_all + pd + log_w_t4
+                    lw0, _, _ = _class_log_weights(float(psi_grid[ip]), False)
+                    tot = lw0 + t_all + pd + log_w_t4
                 v = float(np.max(tot))
                 if v > best_v:
                     best_v = v

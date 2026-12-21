@@ -2,6 +2,24 @@
 
 All notable changes to SOLVUS are documented in this file.
 
+## [0.5.1] - 2026-12-21
+
+### Added
+- **Community PR #9 (`@kvnloo`):** Reference FASTA binding for relocated CRAM decoding and companion `.crai`/`.csi` index discovery (`tests/test_cram_reference_and_index.py`).
+- **Community PR #11 (`@birnayt`):** Exact total-CN collapse (`25 -> 9` states) and 64-segment chunking in `_profile_sigma_seg_alphas` (`5.77x` kernel / `1.60-1.76x` end-to-end ploidy speedup, `max_abs_diff <= 2.7e-12`, `tests/test_profile_sigma_seg_opt.py`).
+- **Diagnostic warnings (0 effect on variant calls):** `diagnostics.low_informative_het_snps` (`< 50` informative het SNPs across `>= 1 Mb`) and multi-chromosome `diagnostics.possible_sample_swap_or_contamination` (`>= 2` PASS chromosomes, `>= 100` PASS SNVs, `>= 40%` homozygous at `VAF >= 0.85`; catches mismatched mouse strains while staying silent on HCC1395 3.09-Gb WGS and single-chr LOH).
+- **Complete verbatim C3 literal classification:** `docs/c3_v051_literal_classification.tsv` classifies all **410** literal diff rows verbatim (`147/147` float + `244/244` int + `19` extra/v0.5.1 rows, preserving the `line` column).
+- **Regression tests & guards (`97/97` `pytest -W error`):** Added `tests/test_v051.py` covering `_class_log_weights` normalization, Gelman unit-SE scCNV null calibration, discriminating aneuploid dilution stability (`k_core = 0.40 * C`), behavioral whole-contig vs. sub-contig BED / `low_informative_het_snps` checks, and `kPiGrid` removal; added physical-overlap mixtures (`tied`/`high`/`low_pooled`, all `58/0`, `first = 68`) and `giab_05` pre-first-FP (`24`) to the standing regression suite.
+
+### Changed
+- **Whole-chromosome BED adaptive PELT (`is_full_contig_bed`):** Whole-chromosome BEDs (such as `primary_3gb.bed`) now run intra-chromosome adaptive joint LRR+BAF PELT segmentation. On 3.09-Gb 50x SEQC2 WGS (32t, `OPENBLAS=1` with PR #11), HCC1395 ploidy improves **4.609 to 3.10290** (vs. 3.15 ASCAT), purity **0.99491**, wall time **798.3 s** (down from 1,128 s before PR #11), peak RSS **31.85 GB**, genome-wide `SEQC2_HC` SNV F1 **0.92828**, indel `<=50 bp` **0.82196**.
+- **Three C3 cliffs closed (`20` known open: 17 call-level, 3 cell-level):**
+  - Replaced `_TAU0_PRIOR_SD = 0.022` with Gelman unit-SE `median(sqrt(vs))` and `pi_grid` / exponent `4.0` with uniform `Beta(1,1)` (`DCIS1` 0.9982, `TNBC1` 0.9969, `ATC1` 0.9818, 0/0 normal-split nulls, 0/22 eval-split dilution flips).
+  - Replaced 8-point `kPiGrid` in `fit_rtbb_tumor_2d_bma` with continuous 1D golden-section profile-MLE (`b2 10% chr21` **0.480 to 0.541**, `giab_05` `194/10 -> 197/10`; `b3 10% chr18` `0.631 -> 0.620`).
+  - Kept `str_t_max`/`end_t_max = 4.0` (uncapping to `1e6` creates a `Beta(5e5, 5e5)` `p = 0.5` spike at `rho -> 0`, dropping `giab_05` pre-first-FP `24 -> 3` and lifting unmarked `COLO829BL` `25 -> 46`) and `k_core = 0.40 * C` open; cataloged 3 newly swept cliffs (`log_pg_t = -25.0`, `to_max_nom_dp = 25.0 / 2.5x`, `sccnv |mu| >= 0.08`).
+- **Ploidy prior continuity & mate-pair hardening:** Normalized 3-class priors per ploidy (`_class_log_weights(psi)`, `0/960` Suite C nulls, `max_dll = -1.39`), added `assert _LRR_T_DF == 4.0`, conservative `std::min` mismatch bin for concordant overlapping mates (`AmpliSeq` `255/1 -> 256/1`; `giab_05` `194/10 -> 197/10` driven by continuous `pi_s` profile-MLE), saturating `uint32_t` per-slot `bq_tot`/`bq_err` (`uint64_t` global sums), and `PagedVec::cap0_ = 0` reset in `clear()`/`consume_and_free()`.
+- **Benchmarks & honesty:** `eval/solvus` rev 2 (`15` datasets, `16t`, `1,304 s`, `4.68 GB` RSS) reaches **0.8151** mean SNV F1 (`+5.67 pp`) and **0.6116** mean indel F1 (`+10.69 pp`); `GRCh38.fa` whole-BAM fresh-vs-FFPE shifts `0/0/1 -> 0/1/0` (reverse `0/0/0`); `benchmarks/numbers.json` synced to 0 mismatches (including all 10 legacy `ploidy_abs_err_ascat_matched` leaves and paired timing/RSS).
+
 ## [0.5.0] - 2026-12-20
 
 Major release combining bounded-memory whole-genome streaming, rebuilt single-cell CNV calling, amplicon/indel realignment and hierarchical strand modeling, nested-null `box-t4` + low-purity ploidy inference, cross-chemistry tumor dispersion, tumor-only population-AF modeling, and unclamped MAP dispersion. Includes the shared 37-point `_SIGMA_SEG_GRID` alignment from PR #7 (`Co-authored-by: Lucas Rodrigues`).

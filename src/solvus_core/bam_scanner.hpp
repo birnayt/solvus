@@ -42,8 +42,8 @@ inline constexpr int kSuboptMapqSlope = 2;             // Empirical conservative
 inline constexpr int kMinNormalSnvBq = 10;             // Canonical Phred Q10 floor (P_err <= 0.1) for normal SNV pileup counting.
 inline constexpr int kMaxCalChunks = 16;               // Equal-basepair calibration bucket count spanning the full target region.
 inline constexpr uint64_t kMinCalChunkSites = 1000;    // Minimum interior normal sites in a chunk for per-chunk robust RT-BB pooling.
-inline constexpr double kRtbbPriorKappa = 2500.0;      // Weakly informative log-normal hyperprior median for kappa_sub (HARMLESS_FLAT).
-inline constexpr double kRtbbPriorSigma = 1.5;         // Weakly informative log-normal hyperprior log-SD for kappa_sub (HARMLESS_FLAT).
+inline constexpr double kRtbbPriorKappa = 2500.0;      // Log-normal hyperprior median for kappa_sub (open C3 cliff in v0.5.0; moves tumor-only 131->142 at 0.5x/2x).
+inline constexpr double kRtbbPriorSigma = 1.5;         // Log-normal hyperprior log-SD for kappa_sub (open C3 cliff in v0.5.0; moves calls at 0.5x/2x).
 inline constexpr double kKappaSearchLo = 10.0;         // Numerical lower search bound for log-normal MAP RT-BB optimization (outside +-3.6 sigma of prior).
 inline constexpr double kKappaSearchHi = 1.0e8;        // Numerical upper search bound; MLEs reaching this limit take the exact Binomial PMF (kKappaBinomial).
 inline constexpr double kKappaBinomial = 1.0e13;       // Exact Binomial-limit sentinel passed to log_betabinom (triggers log_binom_pmf when ab > 1e12).
@@ -1432,7 +1432,12 @@ inline void collapse_observations(std::vector<RawReadObs>& raw, int n_alleles, L
                     // else discordant overlap -> discard
                 } else {
                     CollapsedObs c{};
-                    if (make_sscs(i, j, c)) out.obs.push_back(c);
+                    if (make_sscs(i, j, c)) {
+                        if (j - i == 2 && a.allele == b.allele && a.is_rev != b.is_rev) {
+                            c.nm_b = std::min(a.nm_b, b.nm_b);  // conservative (dirtier) mate mismatch bin
+                        }
+                        out.obs.push_back(c);
+                    }
                 }
             }
         } else {
@@ -1990,11 +1995,13 @@ public:
         }
         std::vector<std::unique_ptr<T[]>>().swap(blocks_);
         n_ = 0;
+        cap0_ = 0;
     }
 
     inline void clear() noexcept {
         std::vector<std::unique_ptr<T[]>>().swap(blocks_);
         n_ = 0;
+        cap0_ = 0;
     }
 };
 
@@ -2146,8 +2153,8 @@ struct CalTumorSlot {
     uint8_t tf2[4];
     uint16_t ed_tot[3];
     uint16_t ed_err[3];
-    uint16_t bq_tot[4];
-    uint16_t bq_err[4];
+    uint32_t bq_tot[4];
+    uint32_t bq_err[4];
     uint16_t ind_dp;
     uint16_t ins;
     uint16_t del;
@@ -2530,10 +2537,10 @@ struct ChunkCalState {
                         s_out.ed_err[0] += s.ed_err[0];
                         s_out.ed_err[1] += s.ed_err[1];
                         s_out.ed_err[2] += s.ed_err[2];
-                        s_out.bq_tot[0] += sat16(s.bq_tot[0] + aq20);
-                        s_out.bq_tot[1] += sat16(s.bq_tot[1] + static_cast<uint32_t>(cur_f1_bt[0] + cur_f2_bt[0]));
-                        s_out.bq_tot[2] += sat16(s.bq_tot[2] + static_cast<uint32_t>(cur_f1_bt[1] + cur_f2_bt[1]));
-                        s_out.bq_tot[3] += sat16(s.bq_tot[3] + static_cast<uint32_t>(cur_f1_bt[2] + cur_f2_bt[2]));
+                        s_out.bq_tot[0] += static_cast<uint64_t>(s.bq_tot[0]) + aq20;
+                        s_out.bq_tot[1] += static_cast<uint64_t>(s.bq_tot[1]) + static_cast<uint64_t>(cur_f1_bt[0] + cur_f2_bt[0]);
+                        s_out.bq_tot[2] += static_cast<uint64_t>(s.bq_tot[2]) + static_cast<uint64_t>(cur_f1_bt[1] + cur_f2_bt[1]);
+                        s_out.bq_tot[3] += static_cast<uint64_t>(s.bq_tot[3]) + static_cast<uint64_t>(cur_f1_bt[2] + cur_f2_bt[2]);
                         s_out.bq_err[0] += s.bq_err[0];
                         s_out.bq_err[1] += s.bq_err[1];
                         s_out.bq_err[2] += s.bq_err[2];
@@ -2646,12 +2653,12 @@ struct ChunkCalState {
                         if (ori[qb] < 65535) ++ori[qb];
                         if (!is_mm && !is_rev && s.fwd_int < 65535) ++s.fwd_int;
                         const int bt = (qeff < 35) ? 1 : ((qeff < 40) ? 2 : 3);
-                        if (s.bq_tot[bt] < 65535) ++s.bq_tot[bt];
-                        if (is_mm && s.bq_err[bt] < 65535) ++s.bq_err[bt];
+                        if (s.bq_tot[bt] < UINT32_MAX) ++s.bq_tot[bt];
+                        if (is_mm && s.bq_err[bt] < UINT32_MAX) ++s.bq_err[bt];
                     }
                 } else if (qeff >= 20 && ed > 11) {
-                    if (s.bq_tot[0] < 65535) ++s.bq_tot[0];
-                    if (is_mm && s.bq_err[0] < 65535) ++s.bq_err[0];
+                    if (s.bq_tot[0] < UINT32_MAX) ++s.bq_tot[0];
+                    if (is_mm && s.bq_err[0] < UINT32_MAX) ++s.bq_err[0];
                 }
             }
             if (n_init && !has_mi && is_mm && bq >= 30 && mq >= 30) {
@@ -3334,7 +3341,6 @@ inline double fit_rtbb_tumor_2d_bma(
     constexpr double kLogTiny = -690.7755278982137;
     constexpr double kTailSwitch = 1e-6;
     static constexpr double kPowHalf[7] = {1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625};
-    static constexpr double kPiGrid[8] = {0.0, 3e-7, 1e-6, 3e-6, 1e-5, 3e-5, 1e-4, 3e-4};
 
     auto log_tail_bb = [&](int n, double a, double b, double psum) noexcept -> double {
         if (1.0 - psum > kTailSwitch) return std::log(1.0 - psum);
@@ -3507,9 +3513,7 @@ inline double fit_rtbb_tumor_2d_bma(
                 }
             }
         }
-        double best_pi = ll_pi0;
-        for (int pi_i = 1; pi_i < 8; ++pi_i) {
-            const double pi_s = kPiGrid[pi_i];
+        auto eval_pi_s = [&](double pi_s) noexcept -> double {
             const double p0_w = std::max(1e-9, 1.0 - pi_s);
             const double lp0 = std::log(p0_w);
             const double lps = std::log(pi_s);
@@ -3518,12 +3522,9 @@ inline double fit_rtbb_tumor_2d_bma(
                 double ll_f = 0.0;
                 for (int c = c_begin; c < c_end; ++c) {
                     const int ct = (c < 3) ? 0 : 1;
-                    // Only recompute lbg when somatic c1 subtraction shifts mu_c by > 2%
                     const double c1_sub = pi_s * som_e1[fi][c];
-                    const bool recompute = (c1_sub > 0.02 * std::max(1.0, c1_class[c]));
-                    const double mu_f = recompute
-                        ? std::clamp(std::max(0.5, c1_class[c] - c1_sub) / std::max(1.0, p0_w * den_c[c]), mu_lo, mu_hi)
-                        : 0.0;
+                    const double mu_f = std::clamp(std::max(0.5, c1_class[c] - c1_sub) / std::max(1.0, p0_w * den_c[c]), mu_lo, mu_hi);
+                    const bool recompute = (c1_sub > 1e-4 * std::max(1.0, c1_class[c]));
                     for (int ai = 0; ai < n_act[c]; ++ai) {
                         const int bi = act_bi[c][ai];
                         double lbg_tmp[C];
@@ -3540,9 +3541,29 @@ inline double fit_rtbb_tumor_2d_bma(
                 }
                 f_lls[fi] = ll_f;
             }
-            const double v_pi = (logsumexp_arr(f_lls, kNumF) - log_n_f) - 0.5 * log_n;
-            if (v_pi > best_pi) best_pi = v_pi;
+            return (logsumexp_arr(f_lls, kNumF) - log_n_f) - 0.5 * log_n;
+        };
+        // Exact continuous 1D profile-MLE over log(pi_s) in [log(1e-10), log(1e-2)] + pi_s = 0 boundary
+        double best_pi = ll_pi0;
+        const double lpi_lo = std::log(1e-10), lpi_hi = std::log(1e-2);
+        constexpr int kPiCoarse = 33;  // Coarse log-grid points before 16-step golden-section (converged: 65 identical)
+        const double dlpi = (lpi_hi - lpi_lo) / static_cast<double>(kPiCoarse - 1);
+        double best_lpi = lpi_lo, best_pos = kNegInf;
+        for (int pi_i = 0; pi_i < kPiCoarse; ++pi_i) {
+            const double lpi = lpi_lo + static_cast<double>(pi_i) * dlpi;
+            const double vp = eval_pi_s(std::exp(lpi));
+            if (vp > best_pos) { best_pos = vp; best_lpi = lpi; }
         }
+        double ga = std::max(lpi_lo, best_lpi - dlpi), gb = std::min(lpi_hi, best_lpi + dlpi);
+        const double inv_phi = 0.6180339887498949;
+        double gc = gb - inv_phi * (gb - ga), gd = ga + inv_phi * (gb - ga);
+        double fc = eval_pi_s(std::exp(gc)), fd = eval_pi_s(std::exp(gd));
+        for (int it = 0; it < 16; ++it) {
+            if (fc < fd) { ga = gc; gc = gd; fc = fd; gd = ga + inv_phi * (gb - ga); fd = eval_pi_s(std::exp(gd)); }
+            else { gb = gd; gd = gc; fd = fc; gc = gb - inv_phi * (gb - ga); fc = eval_pi_s(std::exp(gc)); }
+        }
+        best_pos = std::max({best_pos, fc, fd, eval_pi_s(std::exp(0.5 * (ga + gb)))});
+        if (best_pos > best_pi) best_pi = best_pos;
         if (is_cross) {
             const double zk = (std::log(kap) - lkn) / kRtbbPriorSigma;
             best_pi -= 0.5 * log_n + 0.5 * zk * zk;

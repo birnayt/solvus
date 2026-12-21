@@ -73,13 +73,14 @@ def _ref_profile_sigma_seg_alphas(
                 s_prod = np.matmul(el, eb_s[s0:s1])  # (chunk, M, C)
                 in_ll = base_sig[:, s0:s1].T[:, :, None] + mb_s[s0:s1, None, :] + np.log(np.maximum(s_prod, 1.0e-300))
                 t_all += np.sum(np.logaddexp(in_ll, lo_all[:, s0:s1].T[:, :, None]), axis=0)
+            lw0, lw2p, lw2m = pm._class_log_weights(psi, has_2x)
             if has_2x:
                 tot = np.logaddexp(
-                    pm._LOG_W0X + t_all[:, 0],
-                    np.logaddexp(pm._LOG_W2X_PURE + t_all[:, 1], pm._LOG_W2X_POST + t_all[:, 2]),
+                    lw0 + t_all[:, 0],
+                    np.logaddexp(lw2p + t_all[:, 1], lw2m + t_all[:, 2]),
                 )
             else:
-                tot = pm._LOG_W0X + t_all[:, 0]
+                tot = lw0 + t_all[:, 0]
         else:
             t_all = np.zeros((sig_grid.size, eb_s.shape[2]), dtype=np.float64)
             for s0 in range(0, n_s, 256):
@@ -90,13 +91,14 @@ def _ref_profile_sigma_seg_alphas(
                 s_prod = np.matmul(el, eb_s[s0:s1])  # (chunk, M, C)
                 in_ll = pm._LOG_INLIER + ml[:, :, None] + mb_s[s0:s1, None, :] + np.log(np.maximum(s_prod, 1.0e-300))
                 t_all += np.sum(np.logaddexp(in_ll, lo_all[:, s0:s1].T[:, :, None]), axis=0)
+            lw0, lw2p, lw2m = pm._class_log_weights(psi, has_2x)
             if has_2x:
                 tot = np.logaddexp(
-                    pm._LOG_W0X + t_all[:, 0],
-                    np.logaddexp(pm._LOG_W2X_PURE + t_all[:, 1], pm._LOG_W2X_POST + t_all[:, 2]),
+                    lw0 + t_all[:, 0],
+                    np.logaddexp(lw2p + t_all[:, 1], lw2m + t_all[:, 2]),
                 )
             else:
-                tot = pm._LOG_W0X + t_all[:, 0]
+                tot = lw0 + t_all[:, 0]
         bi = int(np.argmax(tot))
         best_lls.append(float(tot[bi]))
         best_sigs.append(float(sig_grid[bi]))
