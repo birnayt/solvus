@@ -11,10 +11,16 @@ from scipy.special import gammaln, logsumexp
 
 # Physical copy-number scale anchor: single-copy diploid gain log2(3/2) ~= 0.58496.
 _LOG2_SINGLE_GAIN = math.log2(1.5)
-# Floor on the diploid across-chromosome drift Half-Normal prior scale (log2 units; C3 open cliff #21).
-# Preserves Gelman's scale-free unit-SE prior median(sqrt(vs)) at low depth (SE >= 0.022, e.g. 10x scRNA)
-# while preventing high-depth shrinkage (SE -> 0.005) from rejecting modest diploid expression drift (0.05-0.08 log2).
-_TAU0_PRIOR_MIN_SD = 0.022
+# Diploid across-chromosome random effect tau0 uses a scale-anchored truncated
+# Half-Cauchy prior tau0 ~ C_+(0, s) with s = median per-chromosome SE (Polson
+# and Scott 2012) on [0, _TAU0_MAX_FRAC * _LOG2_SINGLE_GAIN] (~= 0.1170 log2,
+# where slab_grid[0] = 2.5 * tau0_max). Its polynomial (~1/t^2) density tail
+# below the cap absorbs high-depth cross-lineage diploid drift (fixing the v0.5.1 Half-Normal
+# regression), while capping support well below log2(1.5) prevents H0 from
+# absorbing heavily altered same-direction aneuploid tumors. Drift above the
+# cap is not absorbed, and H1 shares the same cap.
+_TAU0_MAX_FRAC = 0.2
+_TAU0_GRID_N = 31
 # Numerical stability guard floor (prevents log(0) and zero-variance division).
 _EPS = 1e-6
 
@@ -231,22 +237,33 @@ def _fit_cell_mixture_em(
     return best_res
 
 
+def _log_tau0_prior(t_grid: np.ndarray, scale: float) -> np.ndarray:
+    """Truncated Half-Cauchy C_+(0, scale) cell-integrated log-probabilities on [0, t_grid[-1]].
+
+    Using exact per-cell CDF mass atan(b/s) - atan(a/s) = atan(s*(b - a) / (s^2 + a*b))
+    avoids point-evaluation mass collapse when scale is smaller than the grid spacing near 0.
+    """
+    edges = np.concatenate([[0.0], 0.5 * (t_grid[1:] + t_grid[:-1]), [t_grid[-1]]])
+    a = edges[:-1]
+    b = edges[1:]
+    cell_mass = np.arctan(scale * (b - a) / (scale * scale + a * b))
+    log_p = np.log(np.maximum(cell_mass, np.finfo(np.float64).tiny))
+    return log_p - float(logsumexp(log_p))
+
+
 def _fit_bayesian_ard(
     mus: np.ndarray,
     vs: np.ndarray,
-    tau0_prior_sd: float,
+    tau0_prior_scale: float,
 ) -> tuple[float, float, np.ndarray, np.ndarray, float]:
-    """Exact quadrature Bayesian spike-and-slab across chromosomes with Gelman Half-Normal prior
-    tau0 ~ N_+(0, tau0_prior_sd^2) integrated over [0, 1.0] (no hard clamp on tau0).
-    Returns (log_bf, p_h1, p_chrom, mu_centered, tau_bma)."""
+    """Grid quadrature Bayesian spike-and-slab across chromosomes with a Half-Cauchy
+    prior tau0 ~ C_+(0, tau0_prior_scale) truncated to
+    [0, _TAU0_MAX_FRAC * _LOG2_SINGLE_GAIN], evaluated on a fixed uniform grid of
+    _TAU0_GRID_N nodes using exact per-cell CDF weights (profiled location under
+    H0 and H1). Returns (log_bf, p_h1, p_chrom, mu_centered, tau_bma)."""
     C = mus.size
-    t_grid = np.concatenate([np.linspace(0.0, 0.15, 31), np.linspace(0.16, 1.0, 43)])
-    dt = np.empty_like(t_grid)
-    dt[0] = 0.5 * (t_grid[1] - t_grid[0])
-    dt[-1] = 0.5 * (t_grid[-1] - t_grid[-2])
-    dt[1:-1] = 0.5 * (t_grid[2:] - t_grid[:-2])
-    log_p_t = -0.5 * ((t_grid / tau0_prior_sd) ** 2) + np.log(dt)
-    log_p_t = log_p_t - float(logsumexp(log_p_t))
+    t_grid = np.linspace(0.0, _TAU0_MAX_FRAC * _LOG2_SINGLE_GAIN, _TAU0_GRID_N)
+    log_p_t = _log_tau0_prior(t_grid, tau0_prior_scale)
 
     # H0: All C chromosomes diploid, mu_c ~ N(m0, vs_c + tau0^2)
     v0_all = vs[None, :] + (t_grid[:, None] ** 2)
@@ -523,7 +540,7 @@ def call_sc_cnv(
     if len(expr_chroms) >= 4:
         mus = np.array([mu_map[c] for c in expr_chroms], dtype=np.float64)
         vs = np.array([var_map[c] for c in expr_chroms], dtype=np.float64)
-        log_bf_expr, p_h1_expr, p_chr, mc_bma, tau_bma = _fit_bayesian_ard(mus, vs, tau0_prior_sd=max(float(np.median(np.sqrt(vs))), _TAU0_PRIOR_MIN_SD))
+        log_bf_expr, p_h1_expr, p_chr, mc_bma, tau_bma = _fit_bayesian_ard(mus, vs, tau0_prior_scale=max(float(np.median(np.sqrt(vs))), _EPS))
         se_final = np.sqrt(vs + tau_bma ** 2)
         for i, ch in enumerate(expr_chroms):
             mu_map[ch] = float(mc_bma[i])
