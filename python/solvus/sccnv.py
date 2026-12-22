@@ -11,8 +11,10 @@ from scipy.special import gammaln, logsumexp
 
 # Physical copy-number scale anchor: single-copy diploid gain log2(3/2) ~= 0.58496.
 _LOG2_SINGLE_GAIN = math.log2(1.5)
-# Diploid across-chromosome random effect tau0 uses a scale-free unit-SE Half-Normal prior
-# tau0 ~ N_+(0, median(sqrt(vs))^2) inside _fit_bayesian_ard (zero fixed log2-scale constant).
+# Floor on the diploid across-chromosome drift Half-Normal prior scale (log2 units; C3 open cliff #21).
+# Preserves Gelman's scale-free unit-SE prior median(sqrt(vs)) at low depth (SE >= 0.022, e.g. 10x scRNA)
+# while preventing high-depth shrinkage (SE -> 0.005) from rejecting modest diploid expression drift (0.05-0.08 log2).
+_TAU0_PRIOR_MIN_SD = 0.022
 # Numerical stability guard floor (prevents log(0) and zero-variance division).
 _EPS = 1e-6
 
@@ -521,7 +523,7 @@ def call_sc_cnv(
     if len(expr_chroms) >= 4:
         mus = np.array([mu_map[c] for c in expr_chroms], dtype=np.float64)
         vs = np.array([var_map[c] for c in expr_chroms], dtype=np.float64)
-        log_bf_expr, p_h1_expr, p_chr, mc_bma, tau_bma = _fit_bayesian_ard(mus, vs, tau0_prior_sd=max(float(np.median(np.sqrt(vs))), _EPS))
+        log_bf_expr, p_h1_expr, p_chr, mc_bma, tau_bma = _fit_bayesian_ard(mus, vs, tau0_prior_sd=max(float(np.median(np.sqrt(vs))), _TAU0_PRIOR_MIN_SD))
         se_final = np.sqrt(vs + tau_bma ** 2)
         for i, ch in enumerate(expr_chroms):
             mu_map[ch] = float(mc_bma[i])

@@ -1,8 +1,8 @@
 {
   "package": "solvus",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "license": "Apache-2.0",
-  "source_sha256": "8568684cec2871d78ea4caf8e4c9d78d1bd7fd5d078c0bc1ebbaf9d00b25ec6b",
+  "source_sha256": "42f54e6309026811fd8a07753b61f4637a9bf43e7d9e09bd7ac1eaf1813045a1",
   "source_sha256_scope": "SHA-256 of sorted `<sha256>  <relpath>\\n` lines (same recipe as v0.4.0) over tracked *.hpp, *.cpp, *.py under src/ and python/, plus setup.py and pyproject.toml.",
   "baseline_v020_commit": "0cb5bf1d1e363fe9c2b2fcc58bab85dffdc325ea",
   "baseline_v020_source_sha256": "dbc5977d09482f5e029a6b1a3a1ed1b2e411dca9278b4cb0fca170eaf34b9478",
@@ -6391,7 +6391,7 @@
     "rng_calls_in_src_and_python": 0,
     "seed_dependent": false
   },
-  "kept_cliffs_remaining": 20,
+  "kept_cliffs_remaining": 21,
   "baseline_v031_commit": "e1f1933a2f8839e1e022bccedb1630b82dfd7405",
   "baseline_v031_source_sha256": "17b05e38d4cd50a7cbe1344353fea68648a2078433a21d123d6f3558f2bb6523",
   "v040_note": "Combines three verified upgrades: (1) symmetric global delta_lrr offset, exact 0.0-drift >64-segment shuffle invariance, and a bounded lgamma LUT in precompute_baf_table; (2) exact-parity O(L) repeat bins, single-pass SAMv1 aux scan, SWAR matching, 8-kb tiled streaming, fused calibration, LPT chunk scheduling, and SomaticLocusCache; and (3) normal-phased QNAME-deduplicated micro-haplotypes without --phased-vcf, standardized GC-ridge LRR correction, hierarchical joint (conc, sigma_p) H0 MLE at shared conc, and equal-weight CN+SNV BMA with uncapped candidate modes. A separate pooled 1-class tumor-channel dispersion candidate (evaluated once at 16fcf40c7fe160ff2ab696ea85f2cad2b0a48af5706dd97df31abe0833a8f50d) was dropped in full because it regressed ffpe6_gzA_chr18_null (33 -> 64 SNVs, 2.340 -> 4.537/Mb), blind_ffpe24_il_null (46 -> 48), and ffpe6_il_chr15 indel <=50 F1 (0.727 -> 0.600); per-class dispersion is deferred to v0.5.0. SNV/indel calling equations are therefore 100% identical to v0.3.1 (verified 21/21 datasets exact variant/QUAL/FILTER/non-ploidy INFO parity). For the new SEQC2 v0.4.0 chr15 suite, chr16:50-70M was initially fetched but contains 0.00 Mb in SEQC2 High-Confidence_Regions_v1.2.bed; SEQC2 slices were therefore evaluated on chr15:40-60M (19.63 Mb HC, 253 SNVs) while CASTLE Hs578T & HCC1954 were evaluated on chr16:10-30M (15.14 / 17.73 Mb HC).",
@@ -10766,14 +10766,14 @@
     }
   },
   "kept_cliffs_breakdown": {
-    "known_open_total": 20,
+    "known_open_total": 21,
     "call_level": 17,
-    "cell_level": 3,
-    "resolved_in_v051": 3,
+    "cell_level": 4,
+    "resolved_in_v051": 2,
+    "reopened_in_v052": 1,
     "newly_cataloged_in_v051": 3,
     "unnamed_literal_inventory_complete": true,
-    "classified_tsv_rows": 410,
-    "tsv_path": "docs/c3_v051_literal_classification.tsv"
+    "classified_tsv_rows": 411
   },
   "v051_release": {
     "version": "0.5.1",
@@ -10994,6 +10994,293 @@
         "v051_wall_s": 123.0435,
         "base_rss_mb": 3873.96,
         "v051_rss_mb": 3889.04
+      }
+    }
+  },
+  "v052_release": {
+    "source_sha256": "42f54e6309026811fd8a07753b61f4637a9bf43e7d9e09bd7ac1eaf1813045a1",
+    "kept_cliffs_remaining": 21,
+    "drift_40c_of_100": {
+      "total": 1,
+      "by_cfg": {
+        "c10_l100_d5": 1,
+        "c10_l200_d5": 0,
+        "c12_l500_d5": 0,
+        "c22_l100_d5": 0,
+        "c22_l200_d8": 0
+      }
+    },
+    "drift_100c_of_30": {
+      "d03": 0,
+      "d04": 0,
+      "d05": 0,
+      "d08": 0,
+      "d10": 4
+    },
+    "f4_4chr_d05_of_50": 0,
+    "finding1_lost_of_30": {
+      "r04": 0,
+      "r07": 0,
+      "r10_d05": 0,
+      "bal_6g6l_r04": 0
+    },
+    "gse148673": {
+      "DCIS1": {
+        "eval": {
+          "f1": 0.99818,
+          "n_chr": 15,
+          "flips": {
+            "minus24": 0,
+            "85": 0,
+            "50": 0
+          },
+          "norm_ab": 0,
+          "norm_ba": 0
+        },
+        "perm": {
+          "f1": 0.997724,
+          "n_chr": 15,
+          "flips": {
+            "minus24": 0,
+            "85": 0,
+            "50": 0
+          },
+          "norm_ab": 0,
+          "norm_ba": 0
+        }
+      },
+      "TNBC1": {
+        "eval": {
+          "f1": 0.996853,
+          "n_chr": 14,
+          "flips": {
+            "minus24": 0,
+            "85": 0,
+            "50": 0
+          },
+          "norm_ab": 0,
+          "norm_ba": 0
+        },
+        "perm": {
+          "f1": 0.996226,
+          "n_chr": 15,
+          "flips": {
+            "minus24": 0,
+            "85": 2,
+            "50": 3
+          },
+          "norm_ab": 0,
+          "norm_ba": 0
+        }
+      },
+      "ATC1": {
+        "eval": {
+          "f1": 0.981801,
+          "n_chr": 8,
+          "flips": {
+            "minus24": 0,
+            "85": 0,
+            "50": 0
+          },
+          "norm_ab": 0,
+          "norm_ba": 0
+        },
+        "perm": {
+          "f1": 0.983637,
+          "n_chr": 8,
+          "flips": {
+            "minus24": 0,
+            "85": 0,
+            "50": 0
+          },
+          "norm_ab": 0,
+          "norm_ba": 0
+        }
+      }
+    },
+    "c3_sweep_min_sd": {
+      "min_sd_0.011": {
+        "drift_40c_of_100": 19,
+        "gse_n_chr": {
+          "DCIS1": 15,
+          "TNBC1": 14,
+          "ATC1": 8
+        }
+      },
+      "min_sd_0.022": {
+        "drift_40c_of_100": 1,
+        "gse_n_chr": {
+          "DCIS1": 15,
+          "TNBC1": 14,
+          "ATC1": 8
+        }
+      },
+      "min_sd_0.044": {
+        "drift_40c_of_100": 0,
+        "gse_n_chr": {
+          "DCIS1": 15,
+          "TNBC1": 14,
+          "ATC1": 8
+        }
+      }
+    },
+    "somatic_parity_fd10m_sha": "fc5716ed25bcb412dc695b5dac05249aac4aea330f1ade15df26abc51d6a2ef9",
+    "wide_seed_drift_rates": {
+      "base": {
+        "4chr_d05_200": {
+          "fp": 109,
+          "n": 200,
+          "rate": 0.545
+        },
+        "4chr_d08_200": {
+          "fp": 161,
+          "n": 200,
+          "rate": 0.805
+        },
+        "40c_cfg0_40": {
+          "fp": 24,
+          "n": 40,
+          "rate": 0.6
+        },
+        "40c_cfg1_40": {
+          "fp": 20,
+          "n": 40,
+          "rate": 0.5
+        },
+        "40c_cfg2_40": {
+          "fp": 19,
+          "n": 40,
+          "rate": 0.475
+        },
+        "40c_cfg3_40": {
+          "fp": 5,
+          "n": 40,
+          "rate": 0.125
+        },
+        "40c_cfg4_40": {
+          "fp": 38,
+          "n": 40,
+          "rate": 0.95
+        },
+        "100c_d03_100": {
+          "fp": 1,
+          "n": 100,
+          "rate": 0.01
+        },
+        "100c_d04_100": {
+          "fp": 9,
+          "n": 100,
+          "rate": 0.09
+        },
+        "100c_d05_100": {
+          "fp": 39,
+          "n": 100,
+          "rate": 0.39
+        },
+        "100c_d08_100": {
+          "fp": 99,
+          "n": 100,
+          "rate": 0.99
+        },
+        "100c_d10_100": {
+          "fp": 100,
+          "n": 100,
+          "rate": 1.0
+        },
+        "40c_5cfg_200": {
+          "fp": 106,
+          "n": 200,
+          "rate": 0.53
+        }
+      },
+      "cand": {
+        "4chr_d05_200": {
+          "fp": 12,
+          "n": 200,
+          "rate": 0.06
+        },
+        "4chr_d08_200": {
+          "fp": 70,
+          "n": 200,
+          "rate": 0.35
+        },
+        "40c_cfg0_40": {
+          "fp": 1,
+          "n": 40,
+          "rate": 0.025
+        },
+        "40c_cfg1_40": {
+          "fp": 0,
+          "n": 40,
+          "rate": 0.0
+        },
+        "40c_cfg2_40": {
+          "fp": 0,
+          "n": 40,
+          "rate": 0.0
+        },
+        "40c_cfg3_40": {
+          "fp": 0,
+          "n": 40,
+          "rate": 0.0
+        },
+        "40c_cfg4_40": {
+          "fp": 1,
+          "n": 40,
+          "rate": 0.025
+        },
+        "100c_d03_100": {
+          "fp": 0,
+          "n": 100,
+          "rate": 0.0
+        },
+        "100c_d04_100": {
+          "fp": 0,
+          "n": 100,
+          "rate": 0.0
+        },
+        "100c_d05_100": {
+          "fp": 0,
+          "n": 100,
+          "rate": 0.0
+        },
+        "100c_d08_100": {
+          "fp": 4,
+          "n": 100,
+          "rate": 0.04
+        },
+        "100c_d10_100": {
+          "fp": 15,
+          "n": 100,
+          "rate": 0.15
+        },
+        "40c_5cfg_200": {
+          "fp": 2,
+          "n": 200,
+          "rate": 0.01
+        }
+      }
+    },
+    "four_chr_1000seeds": {
+      "base:4chr_d05": {
+        "fp": 465,
+        "n": 1000,
+        "rate": 0.465
+      },
+      "base:4chr_d08": {
+        "fp": 806,
+        "n": 1000,
+        "rate": 0.806
+      },
+      "cand:4chr_d05": {
+        "fp": 48,
+        "n": 1000,
+        "rate": 0.048
+      },
+      "cand:4chr_d08": {
+        "fp": 290,
+        "n": 1000,
+        "rate": 0.29
       }
     }
   }

@@ -2,6 +2,13 @@
 
 All notable changes to SOLVUS are documented in this file.
 
+## [0.5.2] - 2026-12-21
+
+### Fixed
+- **High-depth scCNV diploid-drift calibration (`python/solvus/sccnv.py`, reported by `@birnayt` / Lucas Rodrigues):** Restored a lower floor `_TAU0_PRIOR_MIN_SD = 0.022` on the diploid across-chromosome random-effect prior scale (`Half-Normal(max(median(sqrt(vs)), 0.022))`). At low depth (`SE >= 0.022`, e.g., 10x scRNA `DCIS1`/`TNBC1`/`ATC1`), behavior is bit-identical to `v0.5.1` (`0.9982 / 0.9969 / 0.9818`, `15 / 14 / 8` chr CNAs, `0` dilution flips, `0/0` normal splits). At high depth (`SE ~ 0.005-0.011`), false CNA calls under `0.05-0.08` log2 inter-chromosomal expression drift drop from `106/200 (53.0%)` to `2/200 (1.0%)` on the 40-cell 5-config matrix, from `1/9/39/99/100%` to `0/0/0/4/15%` (over `100` seeds each, `sd=0.03..0.10`) on the 100-cell 22-chromosome sweep, and from `109/200 (54.5%)` to `12/200 (6.0%)` (`200` seeds, `sd=0.05`; `80.5% -> 35.0%` at `sd=0.08`) on `4`-chromosome high-depth inputs (confirmed over `1,000` fresh seeds `9000000+`: `46.5% -> 4.8%` at `sd=0.05`, `80.6% -> 29.0%` at `sd=0.08`; raising the drift floor reduces high-depth recall on subtle `0.2`-log2 events under drift while recall without drift stays `100%`), while keeping `0/30` collapsed tumors across all heavily altered (`12/22` same-direction gain) low-depth and drifted preservation tests.
+- **Zero somatic/ploidy changes:** `0` bytes changed across `src/solvus_core/*`, `ploidy.py`, `somatic.py`, `_io.py`, `_twin.py`, `cli.py`, and `setup.py` (verified byte-identical `fd_chr20_10m` VCF body SHA `fc5716ed25bcb412`).
+- **C3 open-cliff accounting (`20 -> 21`):** Re-opened `_TAU0_PRIOR_MIN_SD = 0.022` transparently (`17` call-level + `4` cell-level; `0.5x/1x/2x` sweep `0.011 -> 19/100`, `0.022 -> 1/100`, `0.044 -> 0/100`), logged the extreme `sd = 0.10` (`15/100`) drift limit, added `tests/test_v052_sccnv_drift.py` (`101/101` `pytest -W error`), and shipped `docs/c3_v052_literal_classification.tsv` (`411` rows).
+
 ## [0.5.1] - 2026-12-21
 
 ### Added
